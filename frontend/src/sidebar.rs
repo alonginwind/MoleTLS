@@ -5,7 +5,7 @@ use leptos::*;
 pub fn Sidebar(page: RwSignal<&'static str>) -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
 
-    const MENU_KEYS: [&'static str; 3] = ["status", "services", "settings"];
+    const MENU_KEYS: [&'static str; 4] = ["status", "services", "certs", "settings"];
 
     view! {
         <div class="sidebar">

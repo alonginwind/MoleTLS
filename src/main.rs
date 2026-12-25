@@ -1,5 +1,7 @@
+mod acme;
 mod assets;
 mod auth;
+mod dns;
 mod proxy;
 mod services;
 mod status;
@@ -10,7 +12,7 @@ use axum::{
     http::{Response, StatusCode},
     middleware::from_fn_with_state,
     response::IntoResponse,
-    routing::{delete, get},
+    routing::{delete, get, post},
     Router,
 };
 use proxy::AppState;
@@ -27,6 +29,11 @@ async fn main() {
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
         .route("/api/account", get(auth::get_account).post(auth::update_account))
+        .route("/api/certs", get(acme::get_certs))
+        .route("/api/certs/settings", post(acme::update_settings))
+        .route("/api/certs/domains", post(acme::add_domain))
+        .route("/api/certs/domains/:domain", delete(acme::delete_domain))
+        .route("/api/certs/domains/:domain/issue", post(acme::issue_cert))
         .layer(from_fn_with_state(state.clone(), auth::require_auth));
 
     let app = Router::new()

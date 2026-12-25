@@ -1,4 +1,5 @@
 mod auth;
+mod certs;
 mod i18n;
 mod lang;
 mod services;
@@ -7,6 +8,7 @@ mod sidebar;
 mod status;
 
 use auth::{Auth, LoginPage};
+use certs::CertsPage;
 use i18n::{I18n, Locale};
 use leptos::*;
 use services::ServicesPage;
@@ -32,6 +34,7 @@ fn App() -> impl IntoView {
                         {move || match page.get() {
                             "status" => view! { <StatusPage /> }.into_view(),
                             "services" => view! { <ServicesPage /> }.into_view(),
+                            "certs" => view! { <CertsPage /> }.into_view(),
                             "settings" => view! { <SettingsPage /> }.into_view(),
                             _ => view! {}.into_view(),
                         }}

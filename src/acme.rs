@@ -1,0 +1,965 @@
+// ACME (RFC 8555) certificate automation: Cloudflare DNS-01 validation, issuance and management API.
+
+use crate::proxy::AppState;
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Json, Response},
+};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use ring::digest::{digest, SHA256};
+use ring::hmac;
+use ring::rand::SystemRandom;
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::sync::{LazyLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// All ACME state lives under certs/ (relative to the working directory).
+const CERTS_DIR: &str = "certs";
+const CONFIG_FILE: &str = "certs/config.json";
+const ACCOUNT_KEY_FILE: &str = "certs/account_key.pem";
+const POLL_ATTEMPTS: u32 = 30;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+static ACME_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("mole-tls")
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("failed to build ACME HTTP client")
+});
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AcmeConfig {
+    #[serde(default)]
+    pub directory_url: String,
+    #[serde(default)]
+    pub eab_kid: String,
+    #[serde(default)]
+    pub eab_hmac_key: String,
+    #[serde(default)]
+    pub cf_api_token: String,
+    #[serde(default)]
+    pub domains: Vec<String>,
+}
+
+impl Default for AcmeConfig {
+    fn default() -> Self {
+        Self {
+            directory_url: String::new(),
+            eab_kid: String::new(),
+            eab_hmac_key: String::new(),
+            cf_api_token: String::new(),
+            domains: Vec::new(),
+        }
+    }
+}
+
+impl AcmeConfig {
+    pub fn load_or_init() -> Self {
+        match fs::read_to_string(CONFIG_FILE) {
+            Ok(raw) => match serde_json::from_str::<AcmeConfig>(&raw) {
+                Ok(config) => config,
+                Err(e) => {
+                    tracing::error!("failed to parse {}: {}; using defaults in memory", CONFIG_FILE, e);
+                    Self::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let config = Self::default();
+                if let Err(e) = config.save() {
+                    tracing::error!("failed to write {}: {}", CONFIG_FILE, e);
+                }
+                config
+            }
+            Err(e) => {
+                tracing::error!("failed to read {}: {}; using defaults in memory", CONFIG_FILE, e);
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        fs::create_dir_all(CERTS_DIR)?;
+        let tmp = format!("{CONFIG_FILE}.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        fs::rename(&tmp, CONFIG_FILE)
+    }
+}
+
+#[derive(Clone, Default)]
+struct RuntimeStatus {
+    issuing: bool,
+    error: Option<String>,
+}
+
+pub struct AcmeState {
+    config: RwLock<AcmeConfig>,
+    status: RwLock<HashMap<String, RuntimeStatus>>,
+    // Serialises issuance so concurrent requests don't race on the account nonce.
+    issue_lock: tokio::sync::Mutex<()>,
+}
+
+impl AcmeState {
+    pub fn new() -> Self {
+        Self {
+            config: RwLock::new(AcmeConfig::load_or_init()),
+            status: RwLock::new(HashMap::new()),
+            issue_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+fn write_file(path: &str, data: &[u8]) -> Result<(), String> {
+    let tmp = format!("{path}.tmp");
+    fs::write(&tmp, data).map_err(|e| format!("failed to write {path}: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("failed to save {path}: {e}"))
+}
+
+/// Atomically writes a secret file, readable by the owner only on Unix.
+fn write_private_file(path: &str, data: &[u8]) -> Result<(), String> {
+    let tmp = format!("{path}.tmp");
+    fs::write(&tmp, data).map_err(|e| format!("failed to write {path}: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("failed to set permissions on {path}: {e}"))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("failed to save {path}: {e}"))
+}
+
+/// P-256 account key used to sign JWS requests.
+struct AccountKey {
+    key_pair: EcdsaKeyPair,
+    jwk: Value,
+    thumbprint: String,
+}
+
+impl AccountKey {
+    fn load_or_create() -> Result<Self, String> {
+        let der = match fs::read_to_string(ACCOUNT_KEY_FILE) {
+            Ok(pem_text) => {
+                let parsed = pem::parse(pem_text.as_bytes())
+                    .map_err(|e| format!("invalid account key {ACCOUNT_KEY_FILE}: {e}"))?;
+                parsed.contents
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let rng = SystemRandom::new();
+                let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+                    .map_err(|e| format!("failed to generate account key: {e}"))?;
+                let der = doc.as_ref().to_vec();
+                fs::create_dir_all(CERTS_DIR)
+                    .map_err(|e| format!("failed to create {CERTS_DIR}: {e}"))?;
+                let pem_text = pem::encode(&pem::Pem {
+                    tag: "PRIVATE KEY".to_string(),
+                    contents: der.clone(),
+                });
+                write_private_file(ACCOUNT_KEY_FILE, pem_text.as_bytes())?;
+                der
+            }
+            Err(e) => return Err(format!("failed to read {ACCOUNT_KEY_FILE}: {e}")),
+        };
+        Self::from_pkcs8(&der)
+    }
+
+    fn from_pkcs8(der: &[u8]) -> Result<Self, String> {
+        let rng = SystemRandom::new();
+        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der, &rng)
+            .map_err(|e| format!("invalid account key: {e}"))?;
+        let public: &[u8] = key_pair.public_key().as_ref();
+        if public.len() != 65 || public[0] != 4 {
+            return Err("unexpected account public key format".to_string());
+        }
+        let x = URL_SAFE_NO_PAD.encode(&public[1..33]);
+        let y = URL_SAFE_NO_PAD.encode(&public[33..65]);
+        let jwk = json!({
+            "crv": "P-256",
+            "kty": "EC",
+            "x": x,
+            "y": y,
+        });
+        // RFC 7638 thumbprint: SHA-256 over the canonical JWK member order.
+        let canonical = format!(
+            r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
+            x, y
+        );
+        let thumbprint = URL_SAFE_NO_PAD.encode(digest(&SHA256, canonical.as_bytes()).as_ref());
+        Ok(Self {
+            key_pair,
+            jwk,
+            thumbprint,
+        })
+    }
+
+    /// ES256 JWS signature (fixed 64-byte r||s, base64url-encoded by the caller).
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        let rng = SystemRandom::new();
+        let signature = self
+            .key_pair
+            .sign(&rng, message)
+            .map_err(|e| format!("failed to sign ACME request: {e}"))?;
+        Ok(signature.as_ref().to_vec())
+    }
+}
+
+struct JwsResponse {
+    location: Option<String>,
+    body: String,
+}
+
+struct AcmeSession {
+    key: AccountKey,
+    new_nonce_url: String,
+    new_account_url: String,
+    new_order_url: String,
+    eab_kid: String,
+    eab_hmac_key: String,
+    nonce: Option<String>,
+    kid: Option<String>,
+}
+
+fn header_value(resp: &reqwest::Response, name: &str) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+}
+
+fn problem_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("detail")
+                .and_then(|d| d.as_str())
+                .or_else(|| v.get("type").and_then(|t| t.as_str()))
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| body.trim().to_string())
+}
+
+async fn fetch_directory(directory_url: &str) -> Result<(String, String, String), String> {
+    let resp = ACME_HTTP
+        .get(directory_url)
+        .send()
+        .await
+        .map_err(|e| format!("directory request failed: {e}"))?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed to read directory: {e}"))?;
+    if !status.is_success() {
+        return Err(format!(
+            "directory returned HTTP {}: {}",
+            status.as_u16(),
+            problem_message(&body)
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(&body).map_err(|e| format!("invalid directory JSON: {e}"))?;
+    let get = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| format!("directory missing {key}"))
+    };
+    Ok((
+        get("newNonce")?,
+        get("newAccount")?,
+        get("newOrder")?,
+    ))
+}
+
+impl AcmeSession {
+    async fn new(
+        directory_url: &str,
+        eab_kid: String,
+        eab_hmac_key: String,
+    ) -> Result<Self, String> {
+        let key = AccountKey::load_or_create()?;
+        let (new_nonce_url, new_account_url, new_order_url) =
+            fetch_directory(directory_url).await?;
+        Ok(Self {
+            key,
+            new_nonce_url,
+            new_account_url,
+            new_order_url,
+            eab_kid,
+            eab_hmac_key,
+            nonce: None,
+            kid: None,
+        })
+    }
+
+    async fn ensure_nonce(&mut self) -> Result<String, String> {
+        if let Some(nonce) = self.nonce.take() {
+            return Ok(nonce);
+        }
+        let resp = ACME_HTTP
+            .head(&self.new_nonce_url)
+            .send()
+            .await
+            .map_err(|e| format!("newNonce request failed: {e}"))?;
+        let nonce = header_value(&resp, "replay-nonce")
+            .ok_or_else(|| "newNonce response missing replay-nonce".to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "newNonce returned HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        Ok(nonce)
+    }
+
+    /// Sends a flattened JWS request. `None` payload means POST-as-GET (RFC 8555 §6.3).
+    async fn post(
+        &mut self,
+        url: &str,
+        payload: Option<&Value>,
+        use_jwk: bool,
+    ) -> Result<JwsResponse, String> {
+        let mut retried = false;
+        loop {
+            let nonce = self.ensure_nonce().await?;
+            let mut protected = serde_json::Map::new();
+            protected.insert("alg".to_string(), json!("ES256"));
+            protected.insert("nonce".to_string(), json!(nonce));
+            protected.insert("url".to_string(), json!(url));
+            if use_jwk {
+                protected.insert("jwk".to_string(), self.key.jwk.clone());
+            } else {
+                let kid = self
+                    .kid
+                    .clone()
+                    .ok_or_else(|| "ACME account not registered".to_string())?;
+                protected.insert("kid".to_string(), json!(kid));
+            }
+            let protected_b64 = URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&Value::Object(protected))
+                    .map_err(|e| format!("failed to encode protected header: {e}"))?,
+            );
+            let payload_b64 = match payload {
+                Some(value) => URL_SAFE_NO_PAD.encode(
+                    serde_json::to_vec(value)
+                        .map_err(|e| format!("failed to encode payload: {e}"))?,
+                ),
+                None => String::new(),
+            };
+            let signing_input = format!("{protected_b64}.{payload_b64}");
+            let signature_b64 = URL_SAFE_NO_PAD.encode(self.key.sign(signing_input.as_bytes())?);
+            let body = json!({
+                "protected": protected_b64,
+                "payload": payload_b64,
+                "signature": signature_b64,
+            });
+
+            let resp = ACME_HTTP
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/jose+json")
+                .body(serde_json::to_string(&body).map_err(|e| e.to_string())?)
+                .send()
+                .await
+                .map_err(|e| format!("ACME request to {url} failed: {e}"))?;
+            let status = resp.status();
+            if let Some(fresh) = header_value(&resp, "replay-nonce") {
+                self.nonce = Some(fresh);
+            }
+            let location = header_value(&resp, "location");
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("failed to read ACME response: {e}"))?;
+            if status.is_success() {
+                return Ok(JwsResponse {
+                    location,
+                    body: text,
+                });
+            }
+            // Stale nonce: retry once with the fresh nonce from the error response.
+            if !retried && text.contains("badNonce") {
+                retried = true;
+                continue;
+            }
+            return Err(format!(
+                "ACME error (HTTP {}): {}",
+                status.as_u16(),
+                problem_message(&text)
+            ));
+        }
+    }
+
+    async fn ensure_account(&mut self) -> Result<(), String> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("termsOfServiceAgreed".to_string(), json!(true));
+        if !self.eab_kid.is_empty() && !self.eab_hmac_key.is_empty() {
+            let binding = eab_binding(
+                &self.key.jwk,
+                &self.new_account_url,
+                &self.eab_kid,
+                &self.eab_hmac_key,
+            )?;
+            payload.insert("externalAccountBinding".to_string(), binding);
+        }
+        let url = self.new_account_url.clone();
+        let payload = Value::Object(payload);
+        let resp = self.post(&url, Some(&payload), true).await?;
+        let kid = resp
+            .location
+            .ok_or_else(|| "newAccount response missing Location header".to_string())?;
+        self.kid = Some(kid);
+        Ok(())
+    }
+
+    async fn new_order(&mut self, domain: &str) -> Result<PendingOrder, String> {
+        let payload = json!({
+            "identifiers": [{ "type": "dns", "value": domain }],
+        });
+        let url = self.new_order_url.clone();
+        let resp = self.post(&url, Some(&payload), false).await?;
+        let order_url = resp
+            .location
+            .ok_or_else(|| "newOrder response missing Location header".to_string())?;
+        let order: Value =
+            serde_json::from_str(&resp.body).map_err(|e| format!("invalid order JSON: {e}"))?;
+        let authorizations = order
+            .get("authorizations")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if authorizations.is_empty() {
+            return Err("order returned no authorizations".to_string());
+        }
+        let finalize = order
+            .get("finalize")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "order missing finalize URL".to_string())?
+            .to_string();
+        Ok(PendingOrder {
+            url: order_url,
+            authorizations,
+            finalize,
+        })
+    }
+
+    async fn complete_authorization(
+        &mut self,
+        authz_url: &str,
+        domain: &str,
+        dns: &crate::dns::DnsProvider,
+    ) -> Result<(), String> {
+        let resp = self.post(authz_url, None, false).await?;
+        let authz: Value = serde_json::from_str(&resp.body)
+            .map_err(|e| format!("invalid authorization JSON: {e}"))?;
+        let status = authz
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if status == "valid" {
+            return Ok(());
+        }
+        let challenge = authz
+            .get("challenges")
+            .and_then(|v| v.as_array())
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| c.get("type").and_then(|t| t.as_str()) == Some("dns-01"))
+            })
+            .ok_or_else(|| "no dns-01 challenge offered by the ACME server".to_string())?;
+        let token = challenge
+            .get("token")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "dns-01 challenge missing token".to_string())?
+            .to_string();
+        let challenge_url = challenge
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "dns-01 challenge missing url".to_string())?
+            .to_string();
+        let key_authorization = format!("{}.{}", token, self.key.thumbprint);
+        let digest_value =
+            URL_SAFE_NO_PAD.encode(digest(&SHA256, key_authorization.as_bytes()).as_ref());
+        let record_name = format!("_acme-challenge.{domain}");
+        let record = dns.create_txt(domain, &record_name, &digest_value).await?;
+
+        let result: Result<(), String> = async {
+            crate::dns::wait_for_txt(&record_name, &digest_value).await?;
+            let trigger_payload = json!({});
+            self.post(&challenge_url, Some(&trigger_payload), false).await?;
+            self.poll_authorization(authz_url).await
+        }
+        .await;
+
+        if let Err(e) = dns.delete_txt(&record).await {
+            tracing::warn!("failed to remove DNS TXT record {}: {}", record_name, e);
+        }
+        result
+    }
+
+    async fn poll_authorization(&mut self, authz_url: &str) -> Result<(), String> {
+        for _ in 0..POLL_ATTEMPTS {
+            tokio::time::sleep(POLL_INTERVAL).await;
+            let resp = self.post(authz_url, None, false).await?;
+            let authz: Value = serde_json::from_str(&resp.body)
+                .map_err(|e| format!("invalid authorization JSON: {e}"))?;
+            match authz
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+            {
+                "valid" => return Ok(()),
+                "pending" | "processing" => continue,
+                other => {
+                    let detail = authz
+                        .get("challenges")
+                        .and_then(|v| v.as_array())
+                        .and_then(|list| {
+                            list.iter().find_map(|c| {
+                                c.get("error")
+                                    .and_then(|e| e.get("detail"))
+                                    .and_then(|d| d.as_str())
+                                    .map(String::from)
+                            })
+                        })
+                        .unwrap_or_else(|| format!("authorization status: {other}"));
+                    return Err(detail);
+                }
+            }
+        }
+        Err("timed out waiting for DNS-01 validation".to_string())
+    }
+
+    async fn finalize_order(
+        &mut self,
+        domain: &str,
+        order: &PendingOrder,
+    ) -> Result<(String, String), String> {
+        let (csr_der, key_pem) = generate_csr(domain)?;
+        let payload = json!({ "csr": URL_SAFE_NO_PAD.encode(&csr_der) });
+        let resp = self.post(&order.finalize, Some(&payload), false).await?;
+        let mut order_state: Value =
+            serde_json::from_str(&resp.body).map_err(|e| format!("invalid order JSON: {e}"))?;
+        let mut status = order_state
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let mut polls = 0;
+        while status != "valid" {
+            if status == "invalid" {
+                return Err(order_error(&order_state)
+                    .unwrap_or_else(|| "certificate order became invalid".to_string()));
+            }
+            if polls >= POLL_ATTEMPTS {
+                return Err("timed out waiting for certificate issuance".to_string());
+            }
+            polls += 1;
+            tokio::time::sleep(POLL_INTERVAL).await;
+            let resp = self.post(&order.url, None, false).await?;
+            order_state = serde_json::from_str(&resp.body)
+                .map_err(|e| format!("invalid order JSON: {e}"))?;
+            status = order_state
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+        }
+        let cert_url = order_state
+            .get("certificate")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "order missing certificate URL".to_string())?
+            .to_string();
+        let resp = self.post(&cert_url, None, false).await?;
+        let cert_pem = resp.body;
+        if !cert_pem.contains("-----BEGIN CERTIFICATE-----") {
+            return Err("certificate download did not return PEM data".to_string());
+        }
+        Ok((cert_pem, key_pem))
+    }
+}
+
+struct PendingOrder {
+    url: String,
+    authorizations: Vec<String>,
+    finalize: String,
+}
+
+fn order_error(order: &Value) -> Option<String> {
+    order
+        .get("error")
+        .and_then(|e| {
+            e.get("detail")
+                .and_then(|d| d.as_str())
+                .or_else(|| e.get("type").and_then(|t| t.as_str()))
+        })
+        .map(String::from)
+}
+
+/// Generates a fresh P-256 key and CSR for the certificate, returning `(csr_der, key_pem)`.
+fn generate_csr(domain: &str) -> Result<(Vec<u8>, String), String> {
+    let key_pair = rcgen::KeyPair::generate(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| format!("failed to generate certificate key: {e}"))?;
+    let key_pem = key_pair.serialize_pem();
+    let mut params = rcgen::CertificateParams::new(vec![domain.to_string()]);
+    params.key_pair = Some(key_pair);
+    let cert = rcgen::Certificate::from_params(params)
+        .map_err(|e| format!("failed to build CSR: {e}"))?;
+    let csr_der = cert
+        .serialize_request_der()
+        .map_err(|e| format!("failed to serialise CSR: {e}"))?;
+    Ok((csr_der, key_pem))
+}
+
+fn decode_eab_key(raw: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD
+        .decode(raw)
+        .or_else(|_| URL_SAFE.decode(raw))
+        .or_else(|_| STANDARD.decode(raw))
+        .ok()
+}
+
+/// Builds the RFC 8555 §7.3.4 externalAccountBinding JWS (HS256).
+fn eab_binding(jwk: &Value, url: &str, kid: &str, hmac_key: &str) -> Result<Value, String> {
+    let secret = decode_eab_key(hmac_key).ok_or_else(|| "invalid EAB HMAC key".to_string())?;
+    let protected = json!({
+        "alg": "HS256",
+        "kid": kid,
+        "url": url,
+    });
+    let protected_b64 = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&protected).map_err(|e| format!("failed to encode EAB header: {e}"))?,
+    );
+    let payload_b64 = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(jwk).map_err(|e| format!("failed to encode EAB payload: {e}"))?,
+    );
+    let signing_input = format!("{protected_b64}.{payload_b64}");
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+    let tag = hmac::sign(&key, signing_input.as_bytes());
+    Ok(json!({
+        "protected": protected_b64,
+        "payload": payload_b64,
+        "signature": URL_SAFE_NO_PAD.encode(tag.as_ref()),
+    }))
+}
+
+fn save_certificate(domain: &str, cert_pem: &str, key_pem: &str) -> Result<(), String> {
+    let dir = format!("{CERTS_DIR}/{domain}");
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create {dir}: {e}"))?;
+    write_file(&format!("{dir}/fullchain.pem"), cert_pem.as_bytes())?;
+    write_private_file(&format!("{dir}/privkey.pem"), key_pem.as_bytes())?;
+    Ok(())
+}
+
+async fn run_issuance(state: &AcmeState, domain: &str) -> Result<(), String> {
+    let (directory_url, eab_kid, eab_hmac_key, cf_api_token) = {
+        let config = state.config.read().unwrap();
+        (
+            config.directory_url.trim().to_string(),
+            config.eab_kid.trim().to_string(),
+            config.eab_hmac_key.trim().to_string(),
+            config.cf_api_token.trim().to_string(),
+        )
+    };
+    if directory_url.is_empty() {
+        return Err("ACME directory URL is not configured".to_string());
+    }
+    if cf_api_token.is_empty() {
+        return Err("Cloudflare API token is not configured".to_string());
+    }
+    tracing::info!(
+        "ACME: ordering certificate for {} via {}",
+        domain,
+        directory_url
+    );
+    let dns = crate::dns::DnsProvider::Cloudflare {
+        api_token: cf_api_token,
+    };
+    let mut session = AcmeSession::new(&directory_url, eab_kid, eab_hmac_key).await?;
+    session.ensure_account().await?;
+    let order = session.new_order(domain).await?;
+    for authz_url in &order.authorizations {
+        session
+            .complete_authorization(authz_url, domain, &dns)
+            .await?;
+    }
+    let (cert_pem, key_pem) = session.finalize_order(domain, &order).await?;
+    save_certificate(domain, &cert_pem, &key_pem)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Management API
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct DomainView {
+    pub domain: String,
+    pub status: &'static str,
+    pub expires_at: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CertsResponse {
+    pub directory_url: String,
+    pub eab_kid: String,
+    pub eab_hmac_key: String,
+    pub cf_api_token: String,
+    pub domains: Vec<DomainView>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSettingsRequest {
+    pub directory_url: String,
+    #[serde(default)]
+    pub eab_kid: String,
+    #[serde(default)]
+    pub eab_hmac_key: String,
+    #[serde(default)]
+    pub cf_api_token: String,
+}
+
+#[derive(Deserialize)]
+pub struct AddDomainRequest {
+    pub domain: String,
+}
+
+fn cert_expiry_for(domain: &str) -> Option<i64> {
+    let pem_text = fs::read_to_string(format!("{CERTS_DIR}/{domain}/fullchain.pem")).ok()?;
+    let (_, pem) = x509_parser::pem::parse_x509_pem(pem_text.as_bytes()).ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&pem.contents).ok()?;
+    Some(cert.validity().not_after.timestamp())
+}
+
+/// Formats a Unix timestamp as `YYYY-MM-DD HH:MM UTC`.
+fn format_utc(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let secs = timestamp.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    let hour = secs / 3_600;
+    let minute = (secs % 3_600) / 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+fn build_response(state: &AcmeState) -> CertsResponse {
+    let config = state.config.read().unwrap().clone();
+    let runtime: HashMap<String, RuntimeStatus> = state.status.read().unwrap().clone();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let domains = config
+        .domains
+        .iter()
+        .map(|domain| {
+            let rt = runtime.get(domain).cloned().unwrap_or_default();
+            let expiry = cert_expiry_for(domain);
+            let error = rt.error.clone();
+            let status = if rt.issuing {
+                "issuing"
+            } else if error.is_some() {
+                "error"
+            } else {
+                match expiry {
+                    Some(ts) if ts <= now => "expired",
+                    Some(_) => "valid",
+                    None => "unissued",
+                }
+            };
+            DomainView {
+                domain: domain.clone(),
+                status,
+                expires_at: expiry.map(format_utc),
+                error,
+            }
+        })
+        .collect();
+    CertsResponse {
+        directory_url: config.directory_url,
+        eab_kid: config.eab_kid,
+        eab_hmac_key: config.eab_hmac_key,
+        cf_api_token: config.cf_api_token,
+        domains,
+    }
+}
+
+/// Lower-cases and validates a DNS hostname; rejects wildcards, paths and invalid labels.
+fn normalize_domain(raw: &str) -> Option<String> {
+    let domain = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return None;
+    }
+    for label in domain.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+        if !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return None;
+        }
+    }
+    Some(domain)
+}
+
+pub async fn get_certs(State(state): State<AppState>) -> Json<CertsResponse> {
+    Json(build_response(&state.acme))
+}
+
+pub async fn update_settings(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Response<Body> {
+    let directory_url = req.directory_url.trim().to_string();
+    if !(directory_url.starts_with("http://") || directory_url.starts_with("https://")) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_directory");
+    }
+    let eab_kid = req.eab_kid.trim().to_string();
+    let eab_hmac_key = req.eab_hmac_key.trim().to_string();
+    if eab_kid.is_empty() != eab_hmac_key.is_empty()
+        || (!eab_hmac_key.is_empty() && decode_eab_key(&eab_hmac_key).is_none())
+    {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_eab");
+    }
+    let save_result = {
+        let mut config = state.acme.config.write().unwrap();
+        config.directory_url = directory_url;
+        config.eab_kid = eab_kid;
+        config.eab_hmac_key = eab_hmac_key;
+        config.cf_api_token = req.cf_api_token.trim().to_string();
+        config.save()
+    };
+    if let Err(e) = save_result {
+        tracing::error!("failed to persist {}: {}", CONFIG_FILE, e);
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+    }
+    tracing::info!("ACME settings updated");
+    (StatusCode::OK, Json(build_response(&state.acme))).into_response()
+}
+
+pub async fn add_domain(
+    State(state): State<AppState>,
+    Json(req): Json<AddDomainRequest>,
+) -> Response<Body> {
+    let Some(domain) = normalize_domain(&req.domain) else {
+        return api_error(StatusCode::BAD_REQUEST, "domain_invalid");
+    };
+    let save_result = {
+        let mut config = state.acme.config.write().unwrap();
+        if config.domains.iter().any(|d| d == &domain) {
+            return api_error(StatusCode::CONFLICT, "domain_exists");
+        }
+        config.domains.push(domain.clone());
+        let result = config.save();
+        if result.is_err() {
+            config.domains.retain(|d| d != &domain);
+        }
+        result
+    };
+    if let Err(e) = save_result {
+        tracing::error!("failed to persist {}: {}", CONFIG_FILE, e);
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+    }
+    tracing::info!("ACME domain added: {}", domain);
+    (StatusCode::OK, Json(build_response(&state.acme))).into_response()
+}
+
+pub async fn delete_domain(
+    State(state): State<AppState>,
+    Path(domain): Path<String>,
+) -> Response<Body> {
+    let (save_result, removed) = {
+        let mut config = state.acme.config.write().unwrap();
+        let Some(pos) = config.domains.iter().position(|d| d == &domain) else {
+            return api_error(StatusCode::NOT_FOUND, "domain_not_found");
+        };
+        let removed = config.domains.remove(pos);
+        let result = config.save();
+        if result.is_err() {
+            config.domains.insert(pos, removed.clone());
+        }
+        (result, removed)
+    };
+    if let Err(e) = save_result {
+        tracing::error!("failed to persist {}: {}", CONFIG_FILE, e);
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+    }
+    state.acme.status.write().unwrap().remove(&removed);
+    let dir = format!("{CERTS_DIR}/{removed}");
+    if let Err(e) = fs::remove_dir_all(&dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("failed to remove {}: {}", dir, e);
+        }
+    }
+    tracing::info!("ACME domain removed: {}", removed);
+    (StatusCode::OK, Json(build_response(&state.acme))).into_response()
+}
+
+pub async fn issue_cert(
+    State(state): State<AppState>,
+    Path(domain): Path<String>,
+) -> Response<Body> {
+    {
+        let config = state.acme.config.read().unwrap();
+        if !config.domains.iter().any(|d| d == &domain) {
+            return api_error(StatusCode::NOT_FOUND, "domain_not_found");
+        }
+    }
+    {
+        let mut status = state.acme.status.write().unwrap();
+        let entry = status.entry(domain.clone()).or_default();
+        if entry.issuing {
+            return api_error(StatusCode::CONFLICT, "already_issuing");
+        }
+        entry.issuing = true;
+        entry.error = None;
+    }
+
+    tracing::info!("starting ACME issuance for {}", domain);
+    let result = {
+        let _guard = state.acme.issue_lock.lock().await;
+        run_issuance(&state.acme, &domain).await
+    };
+    {
+        let mut status = state.acme.status.write().unwrap();
+        let entry = status.entry(domain.clone()).or_default();
+        entry.issuing = false;
+        entry.error = result.as_ref().err().cloned();
+    }
+    match &result {
+        Ok(()) => tracing::info!("ACME certificate issued for {}", domain),
+        Err(e) => tracing::warn!("ACME issuance failed for {}: {}", domain, e),
+    }
+    (StatusCode::OK, Json(build_response(&state.acme))).into_response()
+}

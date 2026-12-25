@@ -305,3 +305,105 @@ body {
     background: #ff4d4f;
     color: white;
 }
+
+/* Certificates */
+.cert-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 480px;
+}
+
+.cert-hint {
+    color: #999;
+    font-size: 12px;
+}
+
+.cert-domain-form {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+    margin-bottom: 16px;
+}
+
+.cert-domain-form .form-group {
+    flex: 1;
+}
+
+.cert-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cert-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 16px;
+    background: #f9f9f9;
+    border-radius: 6px;
+    border: 1px solid #e8e8e8;
+}
+
+.cert-item-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.cert-domain {
+    font-weight: 500;
+    color: #333;
+    min-width: 180px;
+}
+
+.cert-meta {
+    color: #666;
+    font-size: 12px;
+    flex: 1;
+}
+
+.cert-badge {
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 12px;
+    background: #e8e8e8;
+    color: #666;
+    white-space: nowrap;
+}
+
+.cert-badge.cert-valid {
+    background: #f6ffed;
+    color: #52c41a;
+    border: 1px solid #b7eb8f;
+}
+
+.cert-badge.cert-issuing {
+    background: #e6f7ff;
+    color: #1890ff;
+    border: 1px solid #91d5ff;
+}
+
+.cert-badge.cert-expired,
+.cert-badge.cert-error {
+    background: #fff2f0;
+    color: #ff4d4f;
+    border: 1px solid #ffccc7;
+}
+
+.cert-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.cert-actions .btn-primary:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.cert-error {
+    color: #ff4d4f;
+    font-size: 12px;
+    word-break: break-all;
+}

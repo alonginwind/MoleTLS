@@ -1,0 +1,402 @@
+use crate::auth::Auth;
+use crate::i18n::I18n;
+use gloo_net::http::Request;
+use leptos::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CertsResponse {
+    directory_url: String,
+    eab_kid: String,
+    eab_hmac_key: String,
+    cf_api_token: String,
+    domains: Vec<DomainView>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DomainView {
+    domain: String,
+    status: String,
+    expires_at: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    error: String,
+}
+
+#[derive(Serialize)]
+struct UpdateSettings {
+    directory_url: String,
+    eab_kid: String,
+    eab_hmac_key: String,
+    cf_api_token: String,
+}
+
+#[derive(Serialize)]
+struct AddDomain {
+    domain: String,
+}
+
+/// Maps a backend error code to a translation key.
+fn error_key(code: &str) -> &'static str {
+    match code {
+        "invalid_directory" => "invalid_directory",
+        "invalid_eab" => "invalid_eab",
+        "domain_invalid" => "domain_invalid",
+        "domain_exists" => "domain_exists",
+        "domain_not_found" => "domain_not_found",
+        "already_issuing" => "already_issuing",
+        _ => "cert_request_failed",
+    }
+}
+
+fn status_key(status: &str) -> &'static str {
+    match status {
+        "issuing" => "cert_status_issuing",
+        "valid" => "cert_status_valid",
+        "expired" => "cert_status_expired",
+        "error" => "cert_status_error",
+        _ => "cert_status_unissued",
+    }
+}
+
+fn status_class(status: &str) -> &'static str {
+    match status {
+        "issuing" => "cert-badge cert-issuing",
+        "valid" => "cert-badge cert-valid",
+        "expired" => "cert-badge cert-expired",
+        "error" => "cert-badge cert-error",
+        _ => "cert-badge",
+    }
+}
+
+#[component]
+pub fn CertsPage() -> impl IntoView {
+    let i18n = use_context::<I18n>().expect("i18n context");
+    let auth = use_context::<Auth>().expect("auth context");
+
+    let data = create_rw_signal::<Option<CertsResponse>>(None);
+    let directory_url = create_rw_signal(String::new());
+    let eab_kid = create_rw_signal(String::new());
+    let eab_hmac_key = create_rw_signal(String::new());
+    let cf_api_token = create_rw_signal(String::new());
+    let new_domain = create_rw_signal(String::new());
+    // (translation key, is_success)
+    let settings_msg = create_rw_signal::<Option<(&'static str, bool)>>(None);
+    let domain_msg = create_rw_signal::<Option<(&'static str, bool)>>(None);
+    let issuing = create_rw_signal::<Option<String>>(None);
+
+    // Load ACME settings and certificate domains on mount.
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(resp) = auth.sign(Request::get("/api/certs")).send().await {
+                if let Ok(info) = resp.json::<CertsResponse>().await {
+                    directory_url.set(info.directory_url.clone());
+                    eab_kid.set(info.eab_kid.clone());
+                    eab_hmac_key.set(info.eab_hmac_key.clone());
+                    cf_api_token.set(info.cf_api_token.clone());
+                    data.set(Some(info));
+                }
+            }
+        });
+    });
+
+    let issue_domain = {
+        let data = data;
+        let issuing = issuing;
+        let auth = auth;
+        move |domain: String| {
+            issuing.set(Some(domain.clone()));
+            spawn_local(async move {
+                if let Ok(resp) = auth
+                    .sign(Request::post(&format!(
+                        "/api/certs/domains/{}/issue",
+                        domain
+                    )))
+                    .send()
+                    .await
+                {
+                    if resp.ok() {
+                        if let Ok(info) = resp.json::<CertsResponse>().await {
+                            data.set(Some(info));
+                        }
+                    }
+                }
+                issuing.set(None);
+            });
+        }
+    };
+
+    let delete_domain = {
+        let data = data;
+        let auth = auth;
+        move |domain: String| {
+            spawn_local(async move {
+                if let Ok(resp) = auth
+                    .sign(Request::delete(&format!(
+                        "/api/certs/domains/{}",
+                        domain
+                    )))
+                    .send()
+                    .await
+                {
+                    if resp.ok() {
+                        if let Ok(info) = resp.json::<CertsResponse>().await {
+                            data.set(Some(info));
+                        }
+                    }
+                }
+            });
+        }
+    };
+
+    view! {
+        <div class="card">
+            <h2 class="card-title">{move || i18n.t("acme_settings")}</h2>
+            <form
+                class="cert-form"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    let payload = UpdateSettings {
+                        directory_url: directory_url.get().trim().to_string(),
+                        eab_kid: eab_kid.get().trim().to_string(),
+                        eab_hmac_key: eab_hmac_key.get().trim().to_string(),
+                        cf_api_token: cf_api_token.get().trim().to_string(),
+                    };
+                    settings_msg.set(None);
+                    spawn_local(async move {
+                        let req = match auth.sign(Request::post("/api/certs/settings")).json(&payload) {
+                            Ok(req) => req,
+                            Err(_) => {
+                                settings_msg.set(Some(("cert_request_failed", false)));
+                                return;
+                            }
+                        };
+                        let resp = match req.send().await {
+                            Ok(resp) => resp,
+                            Err(_) => {
+                                settings_msg.set(Some(("cert_request_failed", false)));
+                                return;
+                            }
+                        };
+                        if resp.ok() {
+                            if let Ok(info) = resp.json::<CertsResponse>().await {
+                                directory_url.set(info.directory_url.clone());
+                                eab_kid.set(info.eab_kid.clone());
+                                eab_hmac_key.set(info.eab_hmac_key.clone());
+                                cf_api_token.set(info.cf_api_token.clone());
+                                data.set(Some(info));
+                            }
+                            settings_msg.set(Some(("settings_saved", true)));
+                        } else {
+                            let key = match resp.json::<ApiError>().await {
+                                Ok(err) => error_key(&err.error),
+                                Err(_) => "cert_request_failed",
+                            };
+                            settings_msg.set(Some((key, false)));
+                        }
+                    });
+                }
+            >
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("acme_directory_url")}</label>
+                    <input
+                        class="form-input"
+                        placeholder=move || i18n.t("acme_directory_placeholder")
+                        prop:value=move || directory_url.get()
+                        on:input=move |ev| {
+                            directory_url.set(event_target_value(&ev));
+                            settings_msg.set(None);
+                        }
+                    />
+                </div>
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("acme_eab_kid")}</label>
+                    <input
+                        class="form-input"
+                        placeholder=move || i18n.t("acme_eab_kid_placeholder")
+                        prop:value=move || eab_kid.get()
+                        on:input=move |ev| {
+                            eab_kid.set(event_target_value(&ev));
+                            settings_msg.set(None);
+                        }
+                    />
+                </div>
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("acme_eab_hmac")}</label>
+                    <input
+                        class="form-input"
+                        placeholder=move || i18n.t("acme_eab_hmac_placeholder")
+                        prop:value=move || eab_hmac_key.get()
+                        on:input=move |ev| {
+                            eab_hmac_key.set(event_target_value(&ev));
+                            settings_msg.set(None);
+                        }
+                    />
+                </div>
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("cf_api_token")}</label>
+                    <input
+                        type="password"
+                        class="form-input"
+                        placeholder=move || i18n.t("cf_api_token_placeholder")
+                        prop:value=move || cf_api_token.get()
+                        on:input=move |ev| {
+                            cf_api_token.set(event_target_value(&ev));
+                            settings_msg.set(None);
+                        }
+                    />
+                    <span class="cert-hint">{move || i18n.t("cf_api_token_hint")}</span>
+                </div>
+                {move || match settings_msg.get() {
+                    Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_view(),
+                    Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
+                    None => view! {}.into_view(),
+                }}
+                <div>
+                    <button class="btn-primary" type="submit">
+                        {move || i18n.t("save_btn")}
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <h2 class="card-title">{move || i18n.t("cert_domains")}</h2>
+            <form
+                class="cert-domain-form"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    let domain = new_domain.get().trim().to_string();
+                    if domain.is_empty() {
+                        return;
+                    }
+                    let payload = AddDomain { domain };
+                    domain_msg.set(None);
+                    spawn_local(async move {
+                        let req = match auth.sign(Request::post("/api/certs/domains")).json(&payload) {
+                            Ok(req) => req,
+                            Err(_) => {
+                                domain_msg.set(Some(("cert_request_failed", false)));
+                                return;
+                            }
+                        };
+                        let resp = match req.send().await {
+                            Ok(resp) => resp,
+                            Err(_) => {
+                                domain_msg.set(Some(("cert_request_failed", false)));
+                                return;
+                            }
+                        };
+                        if resp.ok() {
+                            if let Ok(info) = resp.json::<CertsResponse>().await {
+                                data.set(Some(info));
+                            }
+                            new_domain.set(String::new());
+                        } else {
+                            let key = match resp.json::<ApiError>().await {
+                                Ok(err) => error_key(&err.error),
+                                Err(_) => "cert_request_failed",
+                            };
+                            domain_msg.set(Some((key, false)));
+                        }
+                    });
+                }
+            >
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("domain_label")}</label>
+                    <input
+                        class="form-input"
+                        placeholder=move || i18n.t("domain_placeholder")
+                        prop:value=move || new_domain.get()
+                        on:input=move |ev| {
+                            new_domain.set(event_target_value(&ev));
+                            domain_msg.set(None);
+                        }
+                    />
+                </div>
+                <button class="btn-primary" type="submit">
+                    {move || i18n.t("add_domain_btn")}
+                </button>
+            </form>
+            {move || match domain_msg.get() {
+                Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_view(),
+                Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
+                None => view! {}.into_view(),
+            }}
+            {move || match data.get() {
+                None => view! { <div class="empty-state">{move || i18n.t("loading")}</div> }.into_view(),
+                Some(info) => {
+                    if info.domains.is_empty() {
+                        view! { <div class="empty-state">{move || i18n.t("no_cert_domains")}</div> }.into_view()
+                    } else {
+                        view! {
+                            <div class="cert-list">
+                                {info.domains.into_iter().map(|d| {
+                                    let domain_name = d.domain.clone();
+                                    let issue_handler = {
+                                        let issue_domain = issue_domain;
+                                        let name = domain_name.clone();
+                                        move |_| issue_domain(name.clone())
+                                    };
+                                    let delete_handler = {
+                                        let delete_domain = delete_domain;
+                                        let name = domain_name.clone();
+                                        move |_| delete_domain(name.clone())
+                                    };
+                                    let busy_name_disabled = domain_name.clone();
+                                    let disabled = move || {
+                                        issuing.get().as_deref() == Some(busy_name_disabled.as_str())
+                                    };
+                                    let busy_name_text = domain_name.clone();
+                                    let backend_issuing = d.status == "issuing";
+                                    let button_text = move || {
+                                        let busy = issuing.get().as_deref() == Some(busy_name_text.as_str());
+                                        if busy || backend_issuing {
+                                            i18n.t("issuing_cert")
+                                        } else {
+                                            i18n.t("issue_cert")
+                                        }
+                                    };
+                                    let status_text_key = status_key(&d.status);
+                                    let badge_class = status_class(&d.status);
+                                    let expires = d.expires_at.clone().unwrap_or_else(|| "-".to_string());
+                                    let error_view = match d.error.clone() {
+                                        Some(err) => view! { <div class="cert-error">{err}</div> }.into_view(),
+                                        None => view! {}.into_view(),
+                                    };
+                                    view! {
+                                        <div class="cert-item">
+                                            <div class="cert-item-row">
+                                                <span class="cert-domain">{domain_name}</span>
+                                                <span class=badge_class>{move || i18n.t(status_text_key)}</span>
+                                                <span class="cert-meta">
+                                                    {move || format!("{}: {}", i18n.t("cert_expires_at"), expires.clone())}
+                                                </span>
+                                                <div class="cert-actions">
+                                                    <button
+                                                        class="btn-primary"
+                                                        prop:disabled=move || backend_issuing || disabled()
+                                                        on:click=issue_handler
+                                                    >
+                                                        {move || button_text()}
+                                                    </button>
+                                                    <button class="btn-delete" on:click=delete_handler>
+                                                        "✕"
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            {error_view}
+                                        </div>
+                                    }
+                                }).collect::<Vec<_>>()}
+                            </div>
+                        }.into_view()
+                    }
+                }
+            }}
+        </div>
+    }
+}
