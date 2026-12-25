@@ -55,10 +55,16 @@ async fn serve_or_proxy(State(state): State<AppState>, req: Request) -> Response
         .unwrap_or("")
         .to_string();
 
-    let path = req.uri().path().trim_start_matches('/');
+    let method = req.method().clone();
+    let raw_path = req.uri().path().to_string();
+    let path = raw_path.trim_start_matches('/');
 
     // Serve frontend assets only for localhost/127.0.0.1
     if req_host == "localhost" || req_host == "127.0.0.1" {
+        // Chrome DevTools probes this path on every page load; answer silently.
+        if path == ".well-known/appspecific/com.chrome.devtools.json" {
+            return StatusCode::NO_CONTENT.into_response();
+        }
         if !path.is_empty() && assets::asset_exists(path) {
             return assets::serve_asset(path);
         }
@@ -72,6 +78,6 @@ async fn serve_or_proxy(State(state): State<AppState>, req: Request) -> Response
         return resp;
     }
 
-    tracing::warn!("no proxy matched for host: {}", req_host);
+    tracing::warn!("no proxy matched: {} {} (host: {})", method, raw_path, req_host);
     StatusCode::NOT_FOUND.into_response()
 }
