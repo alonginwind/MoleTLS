@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use crate::auth::Account;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -24,12 +25,14 @@ pub struct ProxyConfig {
 #[derive(Clone)]
 pub struct AppState {
     pub proxies: Arc<RwLock<Vec<ProxyConfig>>>,
+    pub account: Arc<RwLock<Account>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         AppState {
             proxies: Arc::new(RwLock::new(Vec::new())),
+            account: Arc::new(RwLock::new(Account::load_or_init())),
         }
     }
 }

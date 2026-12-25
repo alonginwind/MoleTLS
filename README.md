@@ -7,7 +7,8 @@
 - Dynamic reverse proxy with configurable routing rules
 - Domain-based virtual hosting (match by Host header)
 - CRUD API for proxy configuration (`/api/services`)
-- Admin login required for every management operation (HTTP Basic, `admin` / `admin`)
+- Admin login required for every management operation (HTTP Basic)
+- Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
 - Header passthrough with Host override
 - Query string preservation
 - Connection pooling (reuse HTTP client)
@@ -26,8 +27,10 @@
 # Open http://localhost:7999/
 ```
 
-Default admin credentials are `admin` / `admin`, defined as the `ADMIN_USER` / `ADMIN_PASS`
-constants in `src/main.rs`.
+Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
+the account is written to `account.json` in the working directory (bcrypt hash, owner-only
+permissions). Change the username/password from the Settings page (账户管理) or the account
+API below; `account.json` survives restarts.
 
 ## Testing
 
@@ -53,6 +56,16 @@ curl -u admin:admin -X POST http://localhost:7999/api/services \
 
 # Delete a proxy rule
 curl -u admin:admin -X DELETE http://localhost:7999/api/services/test
+
+# Show current account
+curl -u admin:admin http://localhost:7999/api/account
+# {"username":"admin"}
+
+# Change username/password (new_password omitted or empty keeps the current password)
+curl -u admin:admin -X POST http://localhost:7999/api/account \
+  -H 'Content-Type: application/json' \
+  -d '{"current_password":"admin","username":"admin","new_password":"newsecret"}'
+# Use -u admin:newsecret from now on
 ```
 
 ## Tech Stack
@@ -68,6 +81,7 @@ curl -u admin:admin -X DELETE http://localhost:7999/api/services/test
 | rust-embed | Embed frontend assets |
 | serde / serde_json | JSON serialization |
 | base64 | Basic auth header |
+| bcrypt | Password hash storage/verification |
 | tracing | Logging |
 
 ### Frontend
@@ -87,7 +101,12 @@ MoleTLS/
 ├── build.sh            # Build script (debug/release)
 ├── README.md
 ├── src/
-│   └── main.rs         # Backend: proxy + API + asset serving
+│   ├── main.rs         # Routing + fallback dispatcher
+│   ├── auth.rs         # Admin account + Basic auth middleware
+│   ├── proxy.rs        # AppState + proxy forwarding
+│   ├── services.rs     # /api/services handlers
+│   ├── status.rs       # /api/status handler
+│   └── assets.rs       # Embedded frontend serving
 ├── frontend/
 │   ├── Cargo.toml      # Frontend dependencies
 │   ├── Trunk.toml      # Trunk build config
@@ -115,11 +134,13 @@ MoleTLS/
 ```
 Single Binary (mole-tls)
 ├── Embedded Frontend (WASM + JS + HTML)
-├── Admin API (HTTP Basic, admin/admin)
+├── Admin API (HTTP Basic, account stored in account.json)
 │   ├── GET    /api/status       → Server status
 │   ├── GET    /api/services     → List proxy configs
 │   ├── POST   /api/services     → Add proxy config
-│   └── DELETE /api/services/:name → Delete proxy config
+│   ├── DELETE /api/services/:name → Delete proxy config
+│   ├── GET    /api/account      → Current account name
+│   └── POST   /api/account      → Update username/password
 └── Dynamic Reverse Proxy (domain-based virtual hosting)
 
 Request Flow:

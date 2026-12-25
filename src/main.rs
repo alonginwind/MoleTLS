@@ -8,7 +8,7 @@ use axum::{
     body::Body,
     extract::{Request, State},
     http::{Response, StatusCode},
-    middleware::from_fn,
+    middleware::from_fn_with_state,
     response::IntoResponse,
     routing::{delete, get},
     Router,
@@ -26,7 +26,8 @@ async fn main() {
         .route("/api/status", get(status::status))
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
-        .layer(from_fn(auth::require_auth));
+        .route("/api/account", get(auth::get_account).post(auth::update_account))
+        .layer(from_fn_with_state(state.clone(), auth::require_auth));
 
     let app = Router::new()
         .merge(api_routes)

@@ -134,6 +134,42 @@ body {
     border-color: #1890ff;
 }
 
+/* Account */
+.account-current {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    font-size: 13px;
+}
+
+.account-current .setting-label {
+    margin-bottom: 0;
+}
+
+.account-name {
+    font-weight: 500;
+    color: #333;
+}
+
+.account-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 360px;
+    margin-bottom: 20px;
+}
+
+.form-error {
+    color: #ff4d4f;
+    font-size: 13px;
+}
+
+.form-success {
+    color: #52c41a;
+    font-size: 13px;
+}
+
 /* Login */
 .login-page {
     display: flex;

@@ -3,7 +3,31 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gloo_net::http::{Request, RequestBuilder};
 use leptos::*;
 
-/// Admin session: holds the `Authorization` header value in memory only.
+// localStorage keeps the login across page reloads and browser restarts.
+const STORAGE_KEY: &str = "mole_tls_auth";
+
+fn read_stored_header() -> Option<String> {
+    web_sys::window()?
+        .local_storage()
+        .ok()??
+        .get_item(STORAGE_KEY)
+        .ok()?
+}
+
+fn write_stored_header(header: Option<&str>) {
+    let Some(storage) = web_sys::window()
+        .and_then(|w| w.local_storage().ok())
+        .flatten()
+    else {
+        return;
+    };
+    let _ = match header {
+        Some(h) => storage.set_item(STORAGE_KEY, h),
+        None => storage.remove_item(STORAGE_KEY),
+    };
+}
+
+/// Admin session: holds the `Authorization` header value.
 #[derive(Clone, Copy)]
 pub struct Auth {
     header: RwSignal<Option<String>>,
@@ -12,7 +36,7 @@ pub struct Auth {
 impl Auth {
     pub fn new() -> Self {
         Self {
-            header: create_rw_signal(None),
+            header: create_rw_signal(read_stored_header()),
         }
     }
 
@@ -26,10 +50,12 @@ impl Auth {
     }
 
     pub fn sign_in(&self, header: String) {
+        write_stored_header(Some(&header));
         self.header.set(Some(header));
     }
 
     pub fn sign_out(&self) {
+        write_stored_header(None);
         self.header.set(None);
     }
 
