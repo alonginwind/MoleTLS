@@ -40,7 +40,6 @@ const DEFAULT_STUN_SERVERS: &[&str] = &[
     "turn.cloudflare.com:3478",
     "fwa.lifesizecloud.com:3478",
     "stun.voip.blackberry.com:3478",
-    "stun.sipnet.com:3478",
     "stun.radiojar.com:3478",
     "stun.sonetel.com:3478",
     "stun.telnyx.com:3478",
@@ -138,6 +137,27 @@ impl StunState {
                     set_error(&self.runtime, &tunnel.name, e);
                 }
             }
+        }
+    }
+
+    /// Stops all tunnel tasks and waits for them so active sessions can close
+    /// their keepalive sockets with zero linger before the process exits.
+    pub async fn shutdown(&self) {
+        let tasks: Vec<RuleTasks> = {
+            let mut tasks = self.tasks.lock().unwrap();
+            tasks.drain().map(|(_, tasks)| tasks).collect()
+        };
+        let mut handles = Vec::new();
+        for tasks in tasks {
+            if let Some(accept) = tasks.accept {
+                accept.abort();
+                handles.push(accept);
+            }
+            tasks.supervisor.abort();
+            handles.push(tasks.supervisor);
+        }
+        for handle in handles {
+            let _ = handle.await;
         }
     }
 
@@ -426,9 +446,33 @@ async fn accept_loop(listener: TcpListener, tunnel: Arc<StunTunnel>) {
 }
 
 struct Session {
-    keepalive: TcpStream,
+    keepalive: AbortClose,
     keepalive_host: String,
     public_addr: SocketAddr,
+}
+
+/// TCP stream that sends RST instead of FIN when dropped, avoiding TIME_WAIT
+/// on the shared channel port so reconnects do not fail with EADDRNOTAVAIL.
+struct AbortClose(TcpStream);
+
+impl std::ops::Deref for AbortClose {
+    type Target = TcpStream;
+
+    fn deref(&self) -> &TcpStream {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for AbortClose {
+    fn deref_mut(&mut self) -> &mut TcpStream {
+        &mut self.0
+    }
+}
+
+impl Drop for AbortClose {
+    fn drop(&mut self) {
+        let _ = self.0.set_zero_linger();
+    }
 }
 
 async fn supervisor_loop(
@@ -503,7 +547,7 @@ async fn establish_session(tunnel: &StunTunnel) -> Result<Session, String> {
     };
     let (keepalive_host, keepalive_port) = split_host_port(keepalive_raw, 80)?;
     let keepalive_addr = resolve_ipv4(&keepalive_host, keepalive_port).await?;
-    let mut keepalive = connect_bound(keepalive_addr, tunnel.listen_port).await?;
+    let mut keepalive = AbortClose(connect_bound(keepalive_addr, tunnel.listen_port).await?);
     // Establish the NAT mapping with the keep-alive connection first.
     keepalive_tick(&mut keepalive, &keepalive_host).await?;
     let public_addr = stun_query(tunnel).await?;
@@ -568,7 +612,7 @@ async fn stun_query(tunnel: &StunTunnel) -> Result<SocketAddr, String> {
 async fn stun_query_one(server: &str, local_port: u16) -> Result<SocketAddr, String> {
     let (host, port) = split_host_port(server, 3478)?;
     let addr = resolve_ipv4(&host, port).await?;
-    let mut stream = connect_bound(addr, local_port).await?;
+    let mut stream = AbortClose(connect_bound(addr, local_port).await?);
 
     let rng = SystemRandom::new();
     let mut transaction = [0u8; 12];
@@ -580,7 +624,7 @@ async fn stun_query_one(server: &str, local_port: u16) -> Result<SocketAddr, Str
     request.extend_from_slice(&0x2112A442u32.to_be_bytes());
     request.extend_from_slice(&transaction);
 
-    tokio::time::timeout(STUN_TIMEOUT, async {
+    let result = tokio::time::timeout(STUN_TIMEOUT, async {
         stream
             .write_all(&request)
             .await
@@ -612,8 +656,8 @@ async fn stun_query_one(server: &str, local_port: u16) -> Result<SocketAddr, Str
             .map_err(|e| format!("read body failed: {e}"))?;
         parse_mapped_address(&body)
     })
-    .await
-    .map_err(|_| "STUN request timed out".to_string())?
+    .await;
+    result.map_err(|_| "STUN request timed out".to_string())?
 }
 
 fn parse_mapped_address(body: &[u8]) -> Result<SocketAddr, String> {

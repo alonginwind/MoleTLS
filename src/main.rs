@@ -73,7 +73,22 @@ async fn main() {
         );
         tracing::info!("Open http://{}:{}/", state.admin_bind.ip(), state.admin_bind.port());
     }
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+    state.stun.shutdown().await;
+    tracing::info!("MoleTLS stopped");
+}
+
+async fn shutdown_signal() {
+    match tokio::signal::ctrl_c().await {
+        Ok(()) => tracing::info!("Ctrl+C received, shutting down"),
+        Err(e) => {
+            tracing::error!("failed to listen for Ctrl+C: {e}");
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
