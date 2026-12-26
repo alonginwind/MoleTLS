@@ -36,8 +36,11 @@
 
 Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
 the account is written to `account.json` in the working directory (bcrypt hash, owner-only
-permissions). Change the username/password from the Settings page (账户管理) or the account
-API below; `account.json` survives restarts. New passwords must be at least 8 characters.
+permissions). **When signing in with the default password, changing it is mandatory**: until
+a new password is set, the admin UI only shows the change-password form and every admin API
+other than `GET/POST /api/account` returns `403 password_change_required`. After changing it,
+use the Settings page (账户管理) or the account API below; `account.json` survives restarts.
+New passwords must be at least 8 characters.
 The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
 session cookie (marked `Secure` when accessed through a TLS reverse proxy); passwords are no
 longer stored in browser storage. Logging out, changing credentials, or restarting the server
@@ -88,16 +91,22 @@ entries on the same port; the base domain itself does not match).
 ## Testing
 
 ```bash
+# Mandatory first step after a fresh start: default password must be changed first
+# (other admin APIs return 403 password_change_required until then)
+curl -u admin:admin -X POST http://localhost:7999/api/account \
+  -H 'Content-Type: application/json' \
+  -d '{"current_password":"admin","username":"admin","new_password":"newsecret"}'
+
 # Frontend page
 curl http://localhost:7999/
 
 # Admin API (login required; Basic auth still works for scripts)
-curl -u admin:admin http://localhost:7999/api/status
+curl -u admin:newsecret http://localhost:7999/api/status
 # {"status":"running","backend":"httpbin.org","port":7999}
 
 # Cookie session flow used by the browser (cookie jar holds the session)
 curl -c cookies.txt -X POST http://localhost:7999/api/login \
-  -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin"}'
+  -H 'Content-Type: application/json' -d '{"username":"admin","password":"newsecret"}'
 curl -b cookies.txt http://localhost:7999/api/status
 curl -b cookies.txt -X POST http://localhost:7999/api/logout
 
@@ -105,50 +114,50 @@ curl -b cookies.txt -X POST http://localhost:7999/api/logout
 curl http://localhost:7999/api/status
 
 # List proxy configs
-curl -u admin:admin http://localhost:7999/api/services
+curl -u admin:newsecret http://localhost:7999/api/services
 # []
 
 # Add a proxy rule (listens on port 8080, plain HTTP)
-curl -u admin:admin -X POST http://localhost:7999/api/services \
+curl -u admin:newsecret -X POST http://localhost:7999/api/services \
   -H 'Content-Type: application/json' \
   -d '{"name":"test","domain":"test.local","target_url":"http://httpbin.org","port":8080,"tls":false}'
 
 # Add a TLS proxy rule (HTTPS on port 443 using the ACME cert for kk.test.cn)
-curl -u admin:admin -X POST http://localhost:7999/api/services \
+curl -u admin:newsecret -X POST http://localhost:7999/api/services \
   -H 'Content-Type: application/json' \
   -d '{"name":"https-test","domain":"kk.test.cn","target_url":"http://localhost:8080","port":443,"tls":true}'
 
 # Delete a proxy rule
-curl -u admin:admin -X DELETE http://localhost:7999/api/services/test
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/services/test
 
 # Show current account
-curl -u admin:admin http://localhost:7999/api/account
+curl -u admin:newsecret http://localhost:7999/api/account
 # {"username":"admin"}
 
 # Change username/password (new_password omitted or empty keeps the current password)
-curl -u admin:admin -X POST http://localhost:7999/api/account \
+curl -u admin:newsecret -X POST http://localhost:7999/api/account \
   -H 'Content-Type: application/json' \
-  -d '{"current_password":"admin","username":"admin","new_password":"newsecret"}'
-# Use -u admin:newsecret from now on
+  -d '{"current_password":"newsecret","username":"admin","new_password":"newsecret2"}'
+# Use -u admin:newsecret2 from now on
 
 # Show ACME settings and certificate domains
-curl -u admin:admin http://localhost:7999/api/certs
+curl -u admin:newsecret http://localhost:7999/api/certs
 
 # Update ACME settings (empty/omitted secret fields keep their stored values)
-curl -u admin:admin -X POST http://localhost:7999/api/certs/settings \
+curl -u admin:newsecret -X POST http://localhost:7999/api/certs/settings \
   -H 'Content-Type: application/json' \
   -d '{"directory_url":"https://acme.freessl.cn/directory","eab_kid":"kid","eab_hmac_key":"hmac","cf_api_token":"cf-token"}'
 
 # Add a certificate domain
-curl -u admin:admin -X POST http://localhost:7999/api/certs/domains \
+curl -u admin:newsecret -X POST http://localhost:7999/api/certs/domains \
   -H 'Content-Type: application/json' \
   -d '{"domain":"kk.test.cn"}'
 
 # Issue or renew a certificate (runs Cloudflare DNS-01 validation synchronously)
-curl -u admin:admin -X POST http://localhost:7999/api/certs/domains/kk.test.cn/issue
+curl -u admin:newsecret -X POST http://localhost:7999/api/certs/domains/kk.test.cn/issue
 
 # Delete a certificate domain and its stored certificate
-curl -u admin:admin -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
 ```
 
 ## Tech Stack

@@ -7,7 +7,7 @@ mod settings;
 mod sidebar;
 mod status;
 
-use auth::{Auth, LoginPage};
+use auth::{Auth, ForcePasswordChange, LoginPage};
 use certs::CertsPage;
 use i18n::{I18n, Locale};
 use leptos::prelude::*;
@@ -36,21 +36,25 @@ fn App() -> impl IntoView {
             }
             .into_any()
         } else if auth.is_logged_in() {
-            view! {
-                <div class="app-layout">
-                    <Sidebar page=page />
-                    <div class="content">
-                        {move || match page.get() {
-                            "status" => view! { <StatusPage /> }.into_any(),
-                            "services" => view! { <ServicesPage /> }.into_any(),
-                            "certs" => view! { <CertsPage /> }.into_any(),
-                            "settings" => view! { <SettingsPage /> }.into_any(),
-                            _ => view! {}.into_any(),
-                        }}
+            if auth.must_change_password() {
+                view! { <ForcePasswordChange /> }.into_any()
+            } else {
+                view! {
+                    <div class="app-layout">
+                        <Sidebar page=page />
+                        <div class="content">
+                            {move || match page.get() {
+                                "status" => view! { <StatusPage /> }.into_any(),
+                                "services" => view! { <ServicesPage /> }.into_any(),
+                                "certs" => view! { <CertsPage /> }.into_any(),
+                                "settings" => view! { <SettingsPage /> }.into_any(),
+                                _ => view! {}.into_any(),
+                            }}
+                        </div>
                     </div>
-                </div>
+                }
+                .into_any()
             }
-            .into_any()
         } else {
             view! { <LoginPage /> }.into_any()
         }}

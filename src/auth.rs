@@ -37,11 +37,15 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub struct Account {
     pub username: String,
     pub password_hash: String,
+    #[serde(default)]
+    pub must_change_password: bool,
 }
 
 #[derive(Serialize)]
 pub struct SessionResponse {
     pub authenticated: bool,
+    pub must_change_password: bool,
+    pub username: String,
 }
 
 #[derive(Serialize)]
@@ -209,7 +213,13 @@ impl Account {
     pub fn load_or_init() -> Self {
         match fs::read_to_string(ACCOUNT_FILE) {
             Ok(raw) => match serde_json::from_str::<Account>(&raw) {
-                Ok(account) => account,
+                Ok(mut account) => {
+                    // Legacy accounts created with the default password must be forced to change it.
+                    if bcrypt::verify(DEFAULT_PASS, &account.password_hash).unwrap_or(false) {
+                        account.must_change_password = true;
+                    }
+                    account
+                }
                 Err(e) => {
                     tracing::error!("failed to parse {ACCOUNT_FILE}: {e}; using default account in memory");
                     default_account()
@@ -246,6 +256,7 @@ fn default_account() -> Account {
     Account {
         username: DEFAULT_USER.to_string(),
         password_hash: bcrypt::hash(DEFAULT_PASS, BCRYPT_COST).expect("hash default password"),
+        must_change_password: true,
     }
 }
 
@@ -299,7 +310,10 @@ pub async fn login(
     tracing::info!("admin logged in: {}", account.username);
     let mut resp = (
         StatusCode::OK,
-        Json(serde_json::json!({ "username": account.username })),
+        Json(serde_json::json!({
+            "username": account.username,
+            "must_change_password": account.must_change_password
+        })),
     )
         .into_response();
     add_cookie(&mut resp, &cookie);
@@ -326,7 +340,28 @@ pub async fn session(
     let authenticated = session_token(&headers)
         .map(|token| state.auth.is_valid(&token))
         .unwrap_or(false);
-    Json(SessionResponse { authenticated })
+    if !authenticated {
+        return Json(SessionResponse {
+            authenticated: false,
+            must_change_password: false,
+            username: String::new(),
+        });
+    }
+    let account = state.account.read().unwrap();
+    Json(SessionResponse {
+        authenticated: true,
+        must_change_password: account.must_change_password,
+        username: account.username.clone(),
+    })
+}
+
+/// Routes reachable while the default password still has to be changed.
+fn allowed_during_password_change(req: &Request) -> bool {
+    req.uri().path() == "/api/account"
+}
+
+fn password_change_required(state: &AppState) -> bool {
+    state.account.read().unwrap().must_change_password
 }
 
 /// Rejects admin API requests without a valid session cookie or Basic credentials.
@@ -338,6 +373,9 @@ pub async fn require_auth(
 ) -> Response<Body> {
     if let Some(token) = session_token(req.headers()) {
         if state.auth.is_valid(&token) {
+            if password_change_required(&state) && !allowed_during_password_change(&req) {
+                return api_error(StatusCode::FORBIDDEN, "password_change_required");
+            }
             return next.run(req).await;
         }
     }
@@ -357,6 +395,9 @@ pub async fn require_auth(
         let pass_ok = verify_password(pass, account.password_hash.clone()).await;
         if user == account.username && pass_ok {
             state.auth.reset_failures();
+            if account.must_change_password && !allowed_during_password_change(&req) {
+                return api_error(StatusCode::FORBIDDEN, "password_change_required");
+            }
             return next.run(req).await;
         }
         state.auth.record_failure();
@@ -401,8 +442,12 @@ pub async fn update_account(
     if !verify_password(req.current_password, current.password_hash.clone()).await {
         return bad_request("wrong_password");
     }
+    if current.must_change_password && new_password.is_empty() {
+        return bad_request("new_password_required");
+    }
 
-    let password_hash = if new_password.is_empty() {
+    let password_changed = !new_password.is_empty();
+    let password_hash = if !password_changed {
         current.password_hash
     } else {
         match hash_password(new_password).await {
@@ -417,6 +462,11 @@ pub async fn update_account(
     let updated = Account {
         username,
         password_hash,
+        must_change_password: if password_changed {
+            false
+        } else {
+            current.must_change_password
+        },
     };
     if let Err(e) = updated.save() {
         tracing::error!("failed to persist {ACCOUNT_FILE}: {e}");
