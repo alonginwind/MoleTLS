@@ -74,16 +74,17 @@ pub fn save_proxies(proxies: &[ProxyConfig]) -> std::io::Result<()> {
 }
 
 impl AppState {
-    pub fn new() -> Self {
-        AppState {
+    pub fn new() -> Result<Self, String> {
+        let account = Account::load_or_init()?;
+        Ok(AppState {
             proxies: Arc::new(RwLock::new(load_proxies())),
             listeners: Listeners::default(),
-            account: Arc::new(RwLock::new(Account::load_or_init())),
+            account: Arc::new(RwLock::new(account)),
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
             stun: Arc::new(StunState::new()),
             admin_bind: crate::status::admin_bind_addr(),
-        }
+        })
     }
 }
 

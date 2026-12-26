@@ -116,12 +116,16 @@ impl StunState {
         }
     }
 
-    pub fn restore(&self) {
+    pub fn restore(&self, admin_bind: SocketAddr) {
         let tunnels = self.tunnels.read().unwrap().clone();
         let mut used_ports = HashSet::new();
         for tunnel in tunnels {
             if tunnel.listen_port == LISTEN_PORT {
                 set_error(&self.runtime, &tunnel.name, "port_reserved".to_string());
+                continue;
+            }
+            if targets_admin_port(&tunnel, admin_bind) {
+                set_error(&self.runtime, &tunnel.name, "tunnel_target_reserved".to_string());
                 continue;
             }
             if !used_ports.insert(tunnel.listen_port) {
@@ -191,7 +195,7 @@ impl StunState {
             .collect()
     }
 
-    fn add(&self, mut tunnel: StunTunnel) -> Result<TunnelView, &'static str> {
+    fn add(&self, mut tunnel: StunTunnel, admin_bind: SocketAddr) -> Result<TunnelView, &'static str> {
         tunnel.name = tunnel.name.trim().to_string();
         tunnel.target_host = tunnel.target_host.trim().to_string();
         tunnel.stun_server = tunnel.stun_server.trim().to_string();
@@ -201,7 +205,7 @@ impl StunState {
             tunnel.target_port = 0;
         }
 
-        validate_tunnel(&tunnel)?;
+        validate_tunnel(&tunnel, admin_bind)?;
 
         {
             let mut tunnels = self.tunnels.write().unwrap();
@@ -270,7 +274,29 @@ impl StunState {
     }
 }
 
-fn validate_tunnel(tunnel: &StunTunnel) -> Result<(), &'static str> {
+fn is_admin_host(host: &str, admin_bind: SocketAddr) -> bool {
+    let host = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host == "localhost" {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified() || ip == admin_bind.ip(),
+        Err(_) => false,
+    }
+}
+
+fn targets_admin_port(tunnel: &StunTunnel, admin_bind: SocketAddr) -> bool {
+    tunnel.forward
+        && tunnel.target_port == admin_bind.port()
+        && is_admin_host(&tunnel.target_host, admin_bind)
+}
+
+fn validate_tunnel(tunnel: &StunTunnel, admin_bind: SocketAddr) -> Result<(), &'static str> {
     if tunnel.name.is_empty()
         || tunnel.name.len() > 64
         || !tunnel
@@ -292,6 +318,9 @@ fn validate_tunnel(tunnel: &StunTunnel) -> Result<(), &'static str> {
         }
         if tunnel.target_host.is_empty() {
             return Err("tunnel_invalid_target");
+        }
+        if targets_admin_port(tunnel, admin_bind) {
+            return Err("tunnel_target_reserved");
         }
     }
     if !tunnel.stun_server.is_empty() {
@@ -343,7 +372,7 @@ pub async fn add_tunnel(
     State(state): State<AppState>,
     Json(tunnel): Json<StunTunnel>,
 ) -> Response<Body> {
-    match state.stun.add(tunnel) {
+    match state.stun.add(tunnel, state.admin_bind) {
         Ok(view) => (StatusCode::OK, Json(view)).into_response(),
         Err(code) => {
             let status = match code {

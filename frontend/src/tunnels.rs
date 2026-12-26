@@ -46,6 +46,7 @@ fn error_key(code: &str) -> &'static str {
         "port_conflict" => "tunnel_port_conflict",
         "tunnel_name_invalid" => "tunnel_name_invalid",
         "tunnel_invalid_target" => "tunnel_invalid_target",
+        "tunnel_target_reserved" => "tunnel_target_reserved",
         "tunnel_invalid_server" => "tunnel_invalid_server",
         "port_bind_failed" => "port_bind_failed",
         "save_failed" => "save_failed",

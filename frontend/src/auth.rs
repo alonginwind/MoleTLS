@@ -160,6 +160,14 @@ pub fn LoginPage() -> impl IntoView {
                                     Ok(info) => Ok((info.username, info.must_change_password)),
                                     Err(_) => Err("login_failed"),
                                 },
+                                Ok(resp) if resp.status() == 403 => {
+                                    match resp.json::<ApiError>().await {
+                                        Ok(err) if err.error == "local_setup_required" => {
+                                            Err("local_setup_required")
+                                        }
+                                        _ => Err("login_failed"),
+                                    }
+                                }
                                 Ok(resp) if resp.status() == 429 => Err("too_many_attempts"),
                                 Ok(_) | Err(_) => Err("login_failed"),
                             };

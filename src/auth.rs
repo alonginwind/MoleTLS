@@ -3,7 +3,7 @@
 use crate::proxy::AppState;
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Json, Response},
@@ -16,6 +16,7 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -183,6 +184,46 @@ fn is_https(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+fn is_local_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            if s[0] == 0
+                && s[1] == 0
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0xffff
+            {
+                let v4 = Ipv4Addr::new(
+                    (s[6] >> 8) as u8,
+                    s[6] as u8,
+                    (s[7] >> 8) as u8,
+                    s[7] as u8,
+                );
+                return is_local_or_private_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// Requests during the initial/default-password phase are only allowed from a
+/// direct local/LAN connection: proxied requests (which carry X-Forwarded-Proto)
+/// and public peers are rejected.
+fn is_initial_setup_direct(headers: &HeaderMap, peer: SocketAddr) -> bool {
+    !headers.contains_key("x-forwarded-proto") && is_local_or_private_ip(peer.ip())
+}
+
 fn add_cookie(resp: &mut Response<Body>, cookie: &str) {
     match HeaderValue::from_str(cookie) {
         Ok(value) => {
@@ -211,7 +252,7 @@ fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
 
 impl Account {
     /// Loads the persisted account, creating the default admin/admin account on first run.
-    pub fn load_or_init() -> Self {
+    pub fn load_or_init() -> Result<Self, String> {
         match fs::read_to_string(ACCOUNT_FILE) {
             Ok(raw) => match serde_json::from_str::<Account>(&raw) {
                 Ok(mut account) => {
@@ -219,24 +260,18 @@ impl Account {
                     if bcrypt::verify(DEFAULT_PASS, &account.password_hash).unwrap_or(false) {
                         account.must_change_password = true;
                     }
-                    account
+                    Ok(account)
                 }
-                Err(e) => {
-                    tracing::error!("failed to parse {ACCOUNT_FILE}: {e}; using default account in memory");
-                    default_account()
-                }
+                Err(e) => Err(format!("failed to parse {ACCOUNT_FILE}: {e}")),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let account = default_account();
                 if let Err(e) = account.save() {
                     tracing::error!("failed to write {ACCOUNT_FILE}: {e}");
                 }
-                account
+                Ok(account)
             }
-            Err(e) => {
-                tracing::error!("failed to read {ACCOUNT_FILE}: {e}; using default account in memory");
-                default_account()
-            }
+            Err(e) => Err(format!("failed to read {ACCOUNT_FILE}: {e}")),
         }
     }
 
@@ -287,9 +322,16 @@ async fn hash_password(password: String) -> Option<String> {
 /// Verifies credentials and creates a session cookie, without requiring auth.
 pub async fn login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Response<Body> {
+    if state.account.read().unwrap().must_change_password
+        && !is_initial_setup_direct(&headers, peer)
+    {
+        tracing::warn!("rejected default-password login from non-local request");
+        return api_error(StatusCode::FORBIDDEN, "local_setup_required");
+    }
     if state.auth.rate_limited() {
         tracing::warn!("login rate limited");
         return api_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
@@ -336,6 +378,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
 /// triggering an auth-failure warning (used by the UI on startup).
 pub async fn session(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Json<SessionResponse> {
     let authenticated = session_token(&headers)
@@ -349,6 +392,13 @@ pub async fn session(
         });
     }
     let account = state.account.read().unwrap();
+    if account.must_change_password && !is_initial_setup_direct(&headers, peer) {
+        return Json(SessionResponse {
+            authenticated: false,
+            must_change_password: false,
+            username: String::new(),
+        });
+    }
     Json(SessionResponse {
         authenticated: true,
         must_change_password: account.must_change_password,
@@ -369,9 +419,14 @@ fn password_change_required(state: &AppState) -> bool {
 /// Mounted by main.rs via `middleware::from_fn_with_state(state, require_auth)`.
 pub async fn require_auth(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
     next: Next,
 ) -> Response<Body> {
+    if password_change_required(&state) && !is_initial_setup_direct(req.headers(), peer) {
+        tracing::warn!("rejected admin request during initial password setup from non-local source");
+        return api_error(StatusCode::FORBIDDEN, "local_setup_required");
+    }
     if let Some(token) = session_token(req.headers()) {
         if state.auth.is_valid(&token) {
             if password_change_required(&state) && !allowed_during_password_change(&req) {

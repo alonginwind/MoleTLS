@@ -28,9 +28,15 @@ async fn main() {
     // process-wide aws-lc-rs provider before any TLS client or server starts.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    let state = AppState::new();
+    let state = match AppState::new() {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("failed to load admin account: {e}; refusing to start");
+            std::process::exit(1);
+        }
+    };
     state.listeners.restore(&state).await;
-    state.stun.restore();
+    state.stun.restore(state.admin_bind);
 
     let renewal_state = state.clone();
     tokio::spawn(async move { acme::renewal_loop(renewal_state).await });
@@ -76,10 +82,13 @@ async fn main() {
         );
         tracing::info!("Open http://{}:{}/", state.admin_bind.ip(), state.admin_bind.port());
     }
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .unwrap();
     state.stun.shutdown().await;
     tracing::info!("MoleTLS stopped");
 }

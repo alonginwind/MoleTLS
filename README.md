@@ -59,7 +59,10 @@ Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On f
 the account is written to `account.json` in the working directory (bcrypt hash, owner-only
 permissions). **When signing in with the default password, changing it is mandatory**: until
 a new password is set, the admin UI only shows the change-password form and every admin API
-other than `GET/POST /api/account` returns `403 password_change_required`. After changing it,
+other than `GET/POST /api/account` returns `403 password_change_required`. While the default
+password is active, only direct loopback/LAN connections are accepted; requests through the TLS
+reverse proxy or from public peers return `403 local_setup_required`, so change the password
+locally (or via the temporary LAN admin bind) before exposing the proxy. After changing it,
 use the Settings page (账户管理) or the account API below; `account.json` survives restarts.
 New passwords must be at least 8 characters.
 The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
@@ -102,7 +105,8 @@ Requirements:
 
 Rules are persisted to `tunnels.json` (0600) and restored on startup. Access to the exposed
 target is not authenticated by MoleTLS itself; expose your TLS reverse proxy port (not the
-plaintext admin port) and keep authentication in the target service.
+plaintext admin port) and keep authentication in the target service. Forwarding rules whose
+target points at the local admin bind port are rejected with `tunnel_target_reserved`.
 
 ### ACME certificates
 
