@@ -27,6 +27,9 @@ async fn main() {
     let state = AppState::new();
     state.listeners.restore(&state).await;
 
+    let renewal_state = state.clone();
+    tokio::spawn(async move { acme::renewal_loop(renewal_state).await });
+
     let public_routes = Router::new()
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))

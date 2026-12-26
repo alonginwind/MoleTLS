@@ -38,6 +38,9 @@ const CONFIG_FILE: &str = "certs/config.json";
 const ACCOUNT_KEY_FILE: &str = "certs/account_key.pem";
 const POLL_ATTEMPTS: u32 = 30;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+// Renew shortly before expiry; CA-issued certificate lifetimes are moving to 30 days.
+const RENEW_BEFORE_SECS: i64 = 2 * 24 * 60 * 60;
+const RENEW_CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 static ACME_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -693,6 +696,90 @@ fn save_certificate(domain: &str, cert_pem: &str, key_pem: &str) -> Result<(), S
     write_private_file(&format!("{dir}/privkey.pem"), key_pem.as_bytes())?;
     crate::tls::invalidate(domain);
     Ok(())
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Background task that renews certificates when they have less than two days
+/// left (or are already expired). Runs once immediately, then every 12 hours.
+pub async fn renewal_loop(state: AppState) {
+    let mut interval = tokio::time::interval(RENEW_CHECK_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        renew_due_certificates(&state).await;
+    }
+}
+
+async fn renew_due_certificates(state: &AppState) {
+    {
+        let config = state.acme.config.read().unwrap();
+        if config.directory_url.trim().is_empty() || config.cf_api_token.trim().is_empty() {
+            tracing::debug!("ACME auto-renewal skipped: directory URL or Cloudflare API token not configured");
+            return;
+        }
+    }
+    let domains = { state.acme.config.read().unwrap().domains.clone() };
+    for domain in domains {
+        let Some(expiry) = cert_expiry_for(&domain) else {
+            continue;
+        };
+        let remaining = expiry - now_unix();
+        if remaining >= RENEW_BEFORE_SECS {
+            continue;
+        }
+        {
+            let mut status = state.acme.status.write().unwrap();
+            let entry = status.entry(domain.clone()).or_default();
+            if entry.issuing {
+                continue;
+            }
+            entry.issuing = true;
+            entry.error = None;
+        }
+        tracing::info!(
+            "ACME auto-renewal starting for {} (expires in {}s)",
+            domain,
+            remaining
+        );
+        let result = {
+            let _guard = state.acme.issue_lock.lock().await;
+            // Re-check after waiting for the lock: the domain may have been
+            // removed or renewed by a manual request in the meantime.
+            let still_configured = state
+                .acme
+                .config
+                .read()
+                .unwrap()
+                .domains
+                .iter()
+                .any(|d| d == &domain);
+            let still_due = still_configured
+                && cert_expiry_for(&domain)
+                    .map(|ts| ts - now_unix() < RENEW_BEFORE_SECS)
+                    .unwrap_or(false);
+            if still_due {
+                Some(run_issuance(&state.acme, &domain).await)
+            } else {
+                None
+            }
+        };
+        let mut status = state.acme.status.write().unwrap();
+        let entry = status.entry(domain.clone()).or_default();
+        entry.issuing = false;
+        if let Some(result) = result {
+            entry.error = result.as_ref().err().cloned();
+            match &result {
+                Ok(()) => tracing::info!("ACME auto-renewal succeeded for {}", domain),
+                Err(e) => tracing::warn!("ACME auto-renewal failed for {}: {}", domain, e),
+            }
+        }
+    }
 }
 
 async fn run_issuance(state: &AcmeState, domain: &str) -> Result<(), String> {

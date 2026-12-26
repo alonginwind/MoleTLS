@@ -52,8 +52,9 @@ clients over TLS.
 
 Open the 证书管理 (Certificates) page to configure the ACME directory URL, optional EAB
 credentials (key ID + HMAC key, needed by some CAs such as FreeSSL/TrustAsia), the Cloudflare
-API token and certificate domains, then click "申请/续期" to issue or renew. Wildcard domains
-(`*.example.com`) are supported through DNS-01. Certificates are stored under
+API token and certificate domains, then click "申请/续期" to issue or renew. Existing
+certificates are also renewed automatically when they have less than 2 days left (checked
+every 12 hours). Wildcard domains (`*.example.com`) are supported through DNS-01. Certificates are stored under
 `certs/<domain>/fullchain.pem` and `certs/<domain>/privkey.pem` (wildcards use `_` in place
 of `*`, e.g. `certs/_.example.com/`); the ACME account key lives in `certs/account_key.pem`
 and settings (including the EAB Key ID, EAB HMAC key and Cloudflare token) in
