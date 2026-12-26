@@ -203,9 +203,38 @@ body {
 /* Services */
 .proxy-form {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
-    margin-bottom: 24px;
+    margin-bottom: 12px;
     align-items: flex-end;
+}
+
+.proxy-form .form-group.port .form-input {
+    width: 110px;
+}
+
+.form-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 38px;
+    color: #333;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.proxy-badge {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: #f0f0f0;
+    color: #666;
+    margin-right: 8px;
+}
+
+.proxy-badge.tls {
+    background: #e6f7ff;
+    color: #1890ff;
 }
 
 .form-group {

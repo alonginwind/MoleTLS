@@ -309,7 +309,7 @@ pub fn CertsPage() -> impl IntoView {
                     <label class="form-label">{move || i18n.t("domain_label")}</label>
                     <input
                         class="form-input"
-                        placeholder=move || i18n.t("domain_placeholder")
+                        placeholder=move || i18n.t("cert_domain_placeholder")
                         prop:value=move || new_domain.get()
                         on:input=move |ev| {
                             new_domain.set(event_target_value(&ev));

@@ -23,7 +23,17 @@ use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // All ACME state lives under certs/ (relative to the working directory).
-const CERTS_DIR: &str = "certs";
+pub(crate) const CERTS_DIR: &str = "certs";
+
+/// Maps a certificate domain to its storage directory name. Wildcards use `_`
+/// instead of `*` (`*.example.com` -> `_.example.com`) because `_` is not a
+/// valid host label, so the name cannot collide with a real domain.
+pub(crate) fn cert_dir_name(domain: &str) -> String {
+    match domain.strip_prefix("*.") {
+        Some(base) => format!("_.{base}"),
+        None => domain.to_string(),
+    }
+}
 const CONFIG_FILE: &str = "certs/config.json";
 const ACCOUNT_KEY_FILE: &str = "certs/account_key.pem";
 const POLL_ATTEMPTS: u32 = 30;
@@ -496,8 +506,19 @@ impl AcmeSession {
         let key_authorization = format!("{}.{}", token, self.key.thumbprint);
         let digest_value =
             URL_SAFE_NO_PAD.encode(digest(&SHA256, key_authorization.as_bytes()).as_ref());
-        let record_name = format!("_acme-challenge.{domain}");
-        let record = dns.create_txt(domain, &record_name, &digest_value).await?;
+        // RFC 8555: a wildcard order (`*.example.com`) is validated with a TXT
+        // record at the base domain (`_acme-challenge.example.com`), and the
+        // authorization identifier is usually already returned without `*.`.
+        let authz_identifier = authz
+            .get("identifier")
+            .and_then(|i| i.get("value"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(domain);
+        let base_domain = authz_identifier
+            .strip_prefix("*.")
+            .unwrap_or(authz_identifier);
+        let record_name = format!("_acme-challenge.{base_domain}");
+        let record = dns.create_txt(base_domain, &record_name, &digest_value).await?;
 
         let result: Result<(), String> = async {
             crate::dns::wait_for_txt(&record_name, &digest_value).await?;
@@ -660,10 +681,11 @@ fn eab_binding(jwk: &Value, url: &str, kid: &str, hmac_key: &str) -> Result<Valu
 }
 
 fn save_certificate(domain: &str, cert_pem: &str, key_pem: &str) -> Result<(), String> {
-    let dir = format!("{CERTS_DIR}/{domain}");
+    let dir = format!("{CERTS_DIR}/{}", cert_dir_name(domain));
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create {dir}: {e}"))?;
     write_file(&format!("{dir}/fullchain.pem"), cert_pem.as_bytes())?;
     write_private_file(&format!("{dir}/privkey.pem"), key_pem.as_bytes())?;
+    crate::tls::invalidate(domain);
     Ok(())
 }
 
@@ -742,7 +764,11 @@ pub struct AddDomainRequest {
 }
 
 fn cert_expiry_for(domain: &str) -> Option<i64> {
-    let pem_text = fs::read_to_string(format!("{CERTS_DIR}/{domain}/fullchain.pem")).ok()?;
+    let pem_text = fs::read_to_string(format!(
+        "{CERTS_DIR}/{}/fullchain.pem",
+        cert_dir_name(domain)
+    ))
+    .ok()?;
     let (_, pem) = x509_parser::pem::parse_x509_pem(pem_text.as_bytes()).ok()?;
     let (_, cert) = x509_parser::parse_x509_certificate(&pem.contents).ok()?;
     Some(cert.validity().not_after.timestamp())
@@ -816,7 +842,14 @@ fn normalize_domain(raw: &str) -> Option<String> {
     if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
         return None;
     }
-    for label in domain.split('.') {
+    let labels: Vec<&str> = domain.split('.').collect();
+    // Wildcards are only allowed as the leftmost label and need a base domain
+    // with at least two labels (`*.example.com`).
+    let start = if labels[0] == "*" { 1 } else { 0 };
+    if start == 1 && labels.len() < 3 {
+        return None;
+    }
+    for label in &labels[start..] {
         if label.is_empty() || label.len() > 63 {
             return None;
         }
@@ -916,12 +949,13 @@ pub async fn delete_domain(
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
     }
     state.acme.status.write().unwrap().remove(&removed);
-    let dir = format!("{CERTS_DIR}/{removed}");
+    let dir = format!("{CERTS_DIR}/{}", cert_dir_name(&removed));
     if let Err(e) = fs::remove_dir_all(&dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!("failed to remove {}: {}", dir, e);
         }
     }
+    crate::tls::invalidate(&removed);
     tracing::info!("ACME domain removed: {}", removed);
     (StatusCode::OK, Json(build_response(&state.acme))).into_response()
 }

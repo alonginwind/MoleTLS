@@ -8,6 +8,7 @@ use axum::{
 };
 use crate::acme::AcmeState;
 use crate::auth::Account;
+use crate::listeners::Listeners;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -21,11 +22,15 @@ pub struct ProxyConfig {
     pub name: String,
     pub domain: String,
     pub target_url: String,
+    pub port: u16,
+    #[serde(default)]
+    pub tls: bool,
 }
 
 #[derive(Clone)]
 pub struct AppState {
     pub proxies: Arc<RwLock<Vec<ProxyConfig>>>,
+    pub listeners: Listeners,
     pub account: Arc<RwLock<Account>>,
     pub acme: Arc<AcmeState>,
 }
@@ -34,14 +39,57 @@ impl AppState {
     pub fn new() -> Self {
         AppState {
             proxies: Arc::new(RwLock::new(Vec::new())),
+            listeners: Listeners::default(),
             account: Arc::new(RwLock::new(Account::load_or_init())),
             acme: Arc::new(AcmeState::new()),
         }
     }
 }
 
-fn find_proxy_by_domain<'a>(configs: &'a [ProxyConfig], host: &str) -> Option<&'a ProxyConfig> {
-    configs.iter().find(|c| c.domain == host)
+/// Returns true when `host` is covered by `pattern`. A `*.` prefix matches
+/// exactly one extra label (`*.example.com` matches `a.example.com`, but not
+/// `example.com` or `a.b.example.com`). Comparison is case-insensitive.
+pub fn domain_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let Some(base) = pattern.strip_prefix("*.") else {
+        return pattern == host;
+    };
+    if !base.contains('.') {
+        return false;
+    }
+    match host.strip_suffix(base).and_then(|rest| rest.strip_suffix('.')) {
+        Some(label) => !label.is_empty() && !label.contains('.'),
+        None => false,
+    }
+}
+
+fn find_proxy_by_domain<'a>(
+    configs: &'a [ProxyConfig],
+    host: &str,
+    port: u16,
+) -> Option<&'a ProxyConfig> {
+    // Exact domain entries take precedence over wildcard entries on the same port.
+    configs
+        .iter()
+        .find(|c| c.port == port && !c.domain.starts_with("*.") && domain_matches(&c.domain, host))
+        .or_else(|| {
+            configs
+                .iter()
+                .find(|c| c.port == port && domain_matches(&c.domain, host))
+        })
+}
+
+/// Extracts the Host header without its port suffix.
+pub fn host_header(req: &Request) -> String {
+    req.headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
@@ -87,12 +135,38 @@ async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
     }
 }
 
-/// Forward the request to the proxy entry matching `req_host`.
+/// Forward the request to the proxy entry matching `req_host` on listener `port`.
 /// Returns `None` when no domain matches so the caller can fall through.
-pub async fn forward(req: Request, state: &AppState, req_host: &str) -> Option<Response<Body>> {
+pub async fn forward(
+    req: Request,
+    state: &AppState,
+    req_host: &str,
+    port: u16,
+) -> Option<Response<Body>> {
     let configs = state.proxies.read().unwrap().clone();
-    let config = find_proxy_by_domain(&configs, req_host)?;
+    let config = find_proxy_by_domain(&configs, req_host, port)?;
 
     tracing::info!("{} {} -> {}", req_host, req.uri().path(), config.target_url);
     Some(proxy_to(req, config).await.into_response())
+}
+
+/// Entry point for a per-port proxy listener: matches the Host header among
+/// proxy entries bound to `port`, otherwise logs and returns 404.
+pub async fn handle_on_port(req: Request, state: AppState, port: u16) -> Response<Body> {
+    let req_host = host_header(&req);
+    let method = req.method().clone();
+    let raw_path = req.uri().path().to_string();
+
+    if let Some(resp) = forward(req, &state, &req_host, port).await {
+        return resp;
+    }
+
+    tracing::warn!(
+        "no proxy matched: {} {} (host: {}, port: {})",
+        method,
+        raw_path,
+        req_host,
+        port
+    );
+    StatusCode::NOT_FOUND.into_response()
 }

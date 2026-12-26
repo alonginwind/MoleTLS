@@ -2,13 +2,15 @@ mod acme;
 mod assets;
 mod auth;
 mod dns;
+mod listeners;
 mod proxy;
 mod services;
 mod status;
+mod tls;
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::Request,
     http::{Response, StatusCode},
     middleware::from_fn_with_state,
     response::IntoResponse,
@@ -38,7 +40,7 @@ async fn main() {
 
     let app = Router::new()
         .merge(api_routes)
-        .fallback(serve_or_proxy)
+        .fallback(serve_ui)
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", LISTEN_PORT))
@@ -49,18 +51,10 @@ async fn main() {
     axum::serve(listener, app).await.unwrap();
 }
 
-/// Fallback dispatcher: embedded frontend for localhost, domain-matched
-/// reverse proxy for everything else.
-async fn serve_or_proxy(State(state): State<AppState>, req: Request) -> Response<Body> {
-    let req_host = req
-        .headers()
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_string();
+/// Fallback dispatcher for the admin port: embedded frontend for localhost, 404
+/// for everything else. Reverse proxy traffic is served by per-port listeners.
+async fn serve_ui(req: Request) -> Response<Body> {
+    let req_host = proxy::host_header(&req);
 
     let method = req.method().clone();
     let raw_path = req.uri().path().to_string();
@@ -80,11 +74,6 @@ async fn serve_or_proxy(State(state): State<AppState>, req: Request) -> Response
         }
     }
 
-    // Match proxy by domain
-    if let Some(resp) = proxy::forward(req, &state, &req_host).await {
-        return resp;
-    }
-
-    tracing::warn!("no proxy matched: {} {} (host: {})", method, raw_path, req_host);
+    tracing::warn!("no route matched: {} {} (host: {})", method, raw_path, req_host);
     StatusCode::NOT_FOUND.into_response()
 }

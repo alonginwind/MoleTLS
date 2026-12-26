@@ -4,12 +4,13 @@
 
 ## Features
 
-- Dynamic reverse proxy with configurable routing rules
+- Dynamic reverse proxy with configurable routing rules, listen ports and per-entry TLS
 - Domain-based virtual hosting (match by Host header)
 - CRUD API for proxy configuration (`/api/services`)
 - Admin login required for every management operation (HTTP Basic)
 - Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
 - ACME (RFC 8555) certificate automation with configurable directory + EAB and Cloudflare DNS-01 validation
+- Per-proxy listen port; entries with TLS enabled terminate HTTPS using the domain's SNI certificate
 - Header passthrough with Host override
 - Query string preservation
 - Connection pooling (reuse HTTP client)
@@ -25,7 +26,8 @@
 # Run
 ./target/debug/mole-tls
 
-# Open http://localhost:7999/
+# Open http://localhost:7999/ (admin UI + API only)
+# Proxies listen on the ports configured per entry
 ```
 
 Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
@@ -37,18 +39,35 @@ API below; `account.json` survives restarts.
 
 Open the 证书管理 (Certificates) page to configure the ACME directory URL, optional EAB
 credentials (key ID + HMAC key, needed by some CAs such as FreeSSL/TrustAsia), the Cloudflare
-API token and certificate domains, then click "申请/续期" to issue or renew. Certificates
-are stored under `certs/<domain>/fullchain.pem` and `certs/<domain>/privkey.pem`; the ACME
-account key lives in `certs/account_key.pem` and settings in `certs/config.json`.
+API token and certificate domains, then click "申请/续期" to issue or renew. Wildcard domains
+(`*.example.com`) are supported through DNS-01. Certificates are stored under
+`certs/<domain>/fullchain.pem` and `certs/<domain>/privkey.pem` (wildcards use `_` in place
+of `*`, e.g. `certs/_.example.com/`); the ACME account key lives in `certs/account_key.pem`
+and settings in `certs/config.json`.
 
 DNS-01 validation via Cloudflare requires:
 
 - A Cloudflare API token with `Zone:DNS:Edit` permission stored in the settings.
 - The domain's DNS zone hosted on Cloudflare. During issuance MoleTLS creates a temporary
-  `_acme-challenge.<domain>` TXT record, waits for it to propagate, lets the CA validate, then
-  removes the record. No inbound port (80/443) is needed, so it works behind CGNAT or a proxy.
+  `_acme-challenge.<domain>` TXT record (for `*.example.com` this is `_acme-challenge.example.com`),
+  waits for it to propagate, lets the CA validate, then removes the record. No inbound port
+  (80/443) is needed, so it works behind CGNAT or a proxy.
 - Any RFC 8555 ACME server can be used by filling in its directory URL (e.g. FreeSSL
   `https://acme.freessl.cn/directory` with its EAB key ID / HMAC key, or a self-hosted Pebble).
+
+### Proxy entries and TLS
+
+Each reverse proxy entry has a name, domain, target URL, listen port and TLS toggle. Adding an
+entry binds its listen port (port 7999 is reserved for the admin UI); deleting the last entry on
+a port stops that listener. Entries sharing a port share one listener and are dispatched by SNI
+(TLS) / Host header (HTTP); a port cannot mix TLS and plaintext entries. When TLS is enabled the
+certificate for the Host is loaded by SNI from `certs/<domain>/fullchain.pem` + `privkey.pem`
+(issue it from the Certificates page first) and cached in memory; renewal refreshes the cache.
+If no exact certificate exists, a matching single-label wildcard certificate (e.g.
+`*.example.com` for `a.example.com`) is used instead. A proxy entry's domain may itself be
+a single-label wildcard (e.g. `*.example.com`): it then matches any one-label subdomain for
+both Host dispatch and SNI certificate selection (exact-domain entries win over wildcard
+entries on the same port; the base domain itself does not match).
 
 ## Testing
 
@@ -67,10 +86,15 @@ curl http://localhost:7999/api/status
 curl -u admin:admin http://localhost:7999/api/services
 # []
 
-# Add a proxy rule
+# Add a proxy rule (listens on port 8080, plain HTTP)
 curl -u admin:admin -X POST http://localhost:7999/api/services \
   -H 'Content-Type: application/json' \
-  -d '{"name":"test","domain":"test.local","target_url":"http://httpbin.org"}'
+  -d '{"name":"test","domain":"test.local","target_url":"http://httpbin.org","port":8080,"tls":false}'
+
+# Add a TLS proxy rule (HTTPS on port 443 using the ACME cert for kk.test.cn)
+curl -u admin:admin -X POST http://localhost:7999/api/services \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"https-test","domain":"kk.test.cn","target_url":"http://localhost:8080","port":443,"tls":true}'
 
 # Delete a proxy rule
 curl -u admin:admin -X DELETE http://localhost:7999/api/services/test
@@ -124,6 +148,9 @@ curl -u admin:admin -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
 | rcgen | Certificate key / CSR generation |
 | pem | PEM encode/decode |
 | x509-parser | Certificate expiry parsing |
+| rustls / tokio-rustls | TLS 1.2/1.3 termination (aws-lc-rs provider, post-quantum key exchange) |
+| rustls-pemfile | PEM certificate/key loading |
+| tower | Router as hyper service |
 | tracing | Logging |
 
 ### Frontend
@@ -146,10 +173,12 @@ MoleTLS/
 │   ├── main.rs         # Routing + fallback dispatcher
 │   ├── auth.rs         # Admin account + Basic auth middleware
 │   ├── acme.rs         # ACME client (RFC 8555) + issuance flow
+│   ├── tls.rs          # SNI certificate resolver for HTTPS listeners
+│   ├── listeners.rs    # Dynamic per-port HTTP/TLS proxy listeners
 │   ├── dns.rs          # DNS-01 provider abstraction + TXT propagation check
 │   ├── dns/
 │   │   └── cloudflare.rs # Cloudflare DNS provider
-│   ├── proxy.rs        # AppState + proxy forwarding
+│   ├── proxy.rs        # AppState + proxy config + per-port forwarding
 │   ├── services.rs     # /api/services handlers
 │   ├── status.rs       # /api/status handler
 │   └── assets.rs       # Embedded frontend serving
@@ -196,13 +225,13 @@ Single Binary (mole-tls)
 │   ├── POST   /api/certs/domains → Add certificate domain
 │   ├── DELETE /api/certs/domains/:domain → Remove domain + stored cert
 │   └── POST   /api/certs/domains/:domain/issue → Issue/renew via ACME DNS-01 (Cloudflare)
-└── Dynamic Reverse Proxy (domain-based virtual hosting)
+└── Per-Port Reverse Proxy Listeners (HTTP / HTTPS with SNI)
 
 Request Flow:
-localhost:7999/         → Serve index.html (embedded)
+localhost:7999/         → Serve index.html (embedded admin UI)
 localhost:7999/*.js,wasm → Serve assets (embedded)
 localhost:7999/api/*    → Admin API (401 without credentials)
-<domain>:7999/*         → Proxy to matched target_url
+<domain>:<port>/*       → Listener for the port: Host (HTTP) or SNI (TLS) match → target_url
 * (no match)            → 404
 ```
 
@@ -218,7 +247,7 @@ This project is built incrementally to learn Rust:
 6. [x] Single binary deployment (rust-embed)
 7. [x] Configurable backend (dynamic proxy rules)
 8. [x] Multiple routing rules (domain-based virtual hosting)
-9. [ ] TLS/SSL support
+9. [x] TLS/SSL support
 10. [x] Authentication (admin login for management API)
 11. [ ] Tunnel (NAT traversal)
 12. [x] ACME certificate automation (Cloudflare DNS-01)
