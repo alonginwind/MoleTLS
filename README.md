@@ -30,6 +30,11 @@
 # Run
 ./target/debug/mole-tls
 
+# Cross-compile for aarch64 (requires rustup target + cross gcc)
+./build.sh release aarch64         # aarch64-unknown-linux-gnu
+./build.sh release aarch64-musl    # aarch64-unknown-linux-musl
+# Output: ./target/aarch64-unknown-linux-gnu/release/mole-tls (or ...-musl/...)
+
 # Open http://localhost:7999/ (admin UI + API only, bound to 127.0.0.1;
 # use the TLS reverse proxy for remote access)
 # Proxies listen on the ports configured per entry
@@ -234,7 +239,8 @@ curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.tes
 ```
 MoleTLS/
 ├── Cargo.toml          # Workspace + backend dependencies
-├── build.sh            # Build script (debug/release)
+├── build.sh            # Build script (debug/release, optional target)
+├── .cargo/config.toml  # aarch64 cross-compile linker settings
 ├── README.md
 ├── src/
 │   ├── main.rs         # Routing + security headers + fallback dispatcher
