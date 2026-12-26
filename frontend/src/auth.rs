@@ -1,7 +1,8 @@
 use crate::i18n::{I18n, Locale};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gloo_net::http::{Request, RequestBuilder};
-use leptos::*;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
 
 // localStorage keeps the login across page reloads and browser restarts.
 const STORAGE_KEY: &str = "mole_tls_auth";
@@ -36,7 +37,7 @@ pub struct Auth {
 impl Auth {
     pub fn new() -> Self {
         Self {
-            header: create_rw_signal(read_stored_header()),
+            header: RwSignal::new(read_stored_header()),
         }
     }
 
@@ -72,10 +73,10 @@ impl Auth {
 pub fn LoginPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
-    let username = create_rw_signal(String::new());
-    let password = create_rw_signal(String::new());
-    let failed = create_rw_signal(false);
-    let busy = create_rw_signal(false);
+    let username = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let failed = RwSignal::new(false);
+    let busy = RwSignal::new(false);
 
     view! {
         <div class="login-page">
@@ -129,9 +130,9 @@ pub fn LoginPage() -> impl IntoView {
                         />
                     </div>
                     {move || if failed.get() {
-                        view! { <div class="login-error">{i18n.t("login_failed")}</div> }.into_view()
+                        view! { <div class="login-error">{i18n.t("login_failed")}</div> }.into_any()
                     } else {
-                        view! {}.into_view()
+                        view! {}.into_any()
                     }}
                     <button class="btn-primary" type="submit" prop:disabled=move || busy.get()>
                         {move || i18n.t("login_btn")}

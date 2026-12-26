@@ -1,5 +1,5 @@
 use crate::lang;
-use leptos::*;
+use leptos::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Locale {
@@ -35,7 +35,7 @@ pub struct I18n {
 impl I18n {
     pub fn new(locale: Locale) -> Self {
         Self {
-            locale: create_rw_signal(locale),
+            locale: RwSignal::new(locale),
         }
     }
 

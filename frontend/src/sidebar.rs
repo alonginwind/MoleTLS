@@ -1,5 +1,5 @@
 use crate::i18n::I18n;
-use leptos::*;
+use leptos::prelude::*;
 
 #[component]
 pub fn Sidebar(page: RwSignal<&'static str>) -> impl IntoView {

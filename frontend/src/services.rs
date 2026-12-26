@@ -1,7 +1,8 @@
 use crate::auth::Auth;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
-use leptos::*;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -34,16 +35,16 @@ fn error_key(code: &str) -> &'static str {
 pub fn ServicesPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
-    let services = create_rw_signal::<Vec<Proxy>>(Vec::new());
-    let name = create_rw_signal(String::new());
-    let domain = create_rw_signal(String::new());
-    let target_url = create_rw_signal(String::new());
-    let port = create_rw_signal(String::new());
-    let tls = create_rw_signal(false);
-    let form_error = create_rw_signal::<Option<&'static str>>(None);
+    let services = RwSignal::new(Vec::<Proxy>::new());
+    let name = RwSignal::new(String::new());
+    let domain = RwSignal::new(String::new());
+    let target_url = RwSignal::new(String::new());
+    let port = RwSignal::new(String::new());
+    let tls = RwSignal::new(false);
+    let form_error = RwSignal::new(None::<&'static str>);
 
     // Fetch services on mount
-    create_effect(move |_| {
+    Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(resp) = auth.sign(Request::get("/api/services")).send().await {
                 if let Ok(list) = resp.json::<Vec<Proxy>>().await {
@@ -205,8 +206,8 @@ pub fn ServicesPage() -> impl IntoView {
                 </div>
                 <div class="cert-hint">{move || i18n.t("tls_cert_hint")}</div>
                 {move || match form_error.get() {
-                    Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
-                    None => view! {}.into_view(),
+                    Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                    None => view! {}.into_any(),
                 }}
             </div>
 
@@ -215,7 +216,7 @@ pub fn ServicesPage() -> impl IntoView {
                 {move || {
                     let list = services.get();
                     if list.is_empty() {
-                        view! { <div class="empty-state">{move || i18n.t("no_services")}</div> }.into_view()
+                        view! { <div class="empty-state">{move || i18n.t("no_services")}</div> }.into_any()
                     } else {
                         view! {
                             <div class="proxy-list">
@@ -239,7 +240,7 @@ pub fn ServicesPage() -> impl IntoView {
                                     }
                                 }).collect::<Vec<_>>()}
                             </div>
-                        }.into_view()
+                        }.into_any()
                     }
                 }}
             </div>

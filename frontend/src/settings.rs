@@ -1,7 +1,8 @@
 use crate::auth::Auth;
 use crate::i18n::{I18n, Locale};
 use gloo_net::http::Request;
-use leptos::*;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 
 const MIN_PASSWORD_LEN: usize = 4;
@@ -39,16 +40,16 @@ pub fn SettingsPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
 
-    let account = create_rw_signal(String::new());
-    let current_password = create_rw_signal(String::new());
-    let new_username = create_rw_signal(String::new());
-    let new_password = create_rw_signal(String::new());
-    let confirm_password = create_rw_signal(String::new());
+    let account = RwSignal::new(String::new());
+    let current_password = RwSignal::new(String::new());
+    let new_username = RwSignal::new(String::new());
+    let new_password = RwSignal::new(String::new());
+    let confirm_password = RwSignal::new(String::new());
     // (translation key, is_success)
-    let message = create_rw_signal::<Option<(&'static str, bool)>>(None);
+    let message = RwSignal::new(None::<(&'static str, bool)>);
 
     // Load the current account name on mount.
-    create_effect(move |_| {
+    Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(resp) = auth.sign(Request::get("/api/account")).send().await {
                 if let Ok(info) = resp.json::<AccountInfo>().await {
@@ -215,9 +216,9 @@ pub fn SettingsPage() -> impl IntoView {
                     />
                 </div>
                 {move || match message.get() {
-                    Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_view(),
-                    Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
-                    None => view! {}.into_view(),
+                    Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
+                    Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                    None => view! {}.into_any(),
                 }}
                 <button class="btn-primary" type="submit">
                     {move || i18n.t("save_btn")}

@@ -10,7 +10,7 @@ mod status;
 use auth::{Auth, LoginPage};
 use certs::CertsPage;
 use i18n::{I18n, Locale};
-use leptos::*;
+use leptos::prelude::*;
 use services::ServicesPage;
 use settings::SettingsPage;
 use sidebar::Sidebar;
@@ -18,7 +18,7 @@ use status::StatusPage;
 
 #[component]
 fn App() -> impl IntoView {
-    let page = create_rw_signal("status");
+    let page = RwSignal::new("status");
     let i18n = I18n::new(Locale::Zh);
     provide_context(i18n);
     let auth = Auth::new();
@@ -32,18 +32,18 @@ fn App() -> impl IntoView {
                     <Sidebar page=page />
                     <div class="content">
                         {move || match page.get() {
-                            "status" => view! { <StatusPage /> }.into_view(),
-                            "services" => view! { <ServicesPage /> }.into_view(),
-                            "certs" => view! { <CertsPage /> }.into_view(),
-                            "settings" => view! { <SettingsPage /> }.into_view(),
-                            _ => view! {}.into_view(),
+                            "status" => view! { <StatusPage /> }.into_any(),
+                            "services" => view! { <ServicesPage /> }.into_any(),
+                            "certs" => view! { <CertsPage /> }.into_any(),
+                            "settings" => view! { <SettingsPage /> }.into_any(),
+                            _ => view! {}.into_any(),
                         }}
                     </div>
                 </div>
             }
-            .into_view()
+            .into_any()
         } else {
-            view! { <LoginPage /> }.into_view()
+            view! { <LoginPage /> }.into_any()
         }}
     }
 }

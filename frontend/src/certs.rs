@@ -1,7 +1,8 @@
 use crate::auth::Auth;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
-use leptos::*;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,19 +78,19 @@ pub fn CertsPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
 
-    let data = create_rw_signal::<Option<CertsResponse>>(None);
-    let directory_url = create_rw_signal(String::new());
-    let eab_kid = create_rw_signal(String::new());
-    let eab_hmac_key = create_rw_signal(String::new());
-    let cf_api_token = create_rw_signal(String::new());
-    let new_domain = create_rw_signal(String::new());
+    let data = RwSignal::new(None::<CertsResponse>);
+    let directory_url = RwSignal::new(String::new());
+    let eab_kid = RwSignal::new(String::new());
+    let eab_hmac_key = RwSignal::new(String::new());
+    let cf_api_token = RwSignal::new(String::new());
+    let new_domain = RwSignal::new(String::new());
     // (translation key, is_success)
-    let settings_msg = create_rw_signal::<Option<(&'static str, bool)>>(None);
-    let domain_msg = create_rw_signal::<Option<(&'static str, bool)>>(None);
-    let issuing = create_rw_signal::<Option<String>>(None);
+    let settings_msg = RwSignal::new(None::<(&'static str, bool)>);
+    let domain_msg = RwSignal::new(None::<(&'static str, bool)>);
+    let issuing = RwSignal::new(None::<String>);
 
     // Load ACME settings and certificate domains on mount.
-    create_effect(move |_| {
+    Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(resp) = auth.sign(Request::get("/api/certs")).send().await {
                 if let Ok(info) = resp.json::<CertsResponse>().await {
@@ -251,9 +252,9 @@ pub fn CertsPage() -> impl IntoView {
                     <span class="cert-hint">{move || i18n.t("cf_api_token_hint")}</span>
                 </div>
                 {move || match settings_msg.get() {
-                    Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_view(),
-                    Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
-                    None => view! {}.into_view(),
+                    Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
+                    Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                    None => view! {}.into_any(),
                 }}
                 <div>
                     <button class="btn-primary" type="submit">
@@ -322,15 +323,15 @@ pub fn CertsPage() -> impl IntoView {
                 </button>
             </form>
             {move || match domain_msg.get() {
-                Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_view(),
-                Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_view(),
-                None => view! {}.into_view(),
+                Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
+                Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                None => view! {}.into_any(),
             }}
             {move || match data.get() {
-                None => view! { <div class="empty-state">{move || i18n.t("loading")}</div> }.into_view(),
+                None => view! { <div class="empty-state">{move || i18n.t("loading")}</div> }.into_any(),
                 Some(info) => {
                     if info.domains.is_empty() {
-                        view! { <div class="empty-state">{move || i18n.t("no_cert_domains")}</div> }.into_view()
+                        view! { <div class="empty-state">{move || i18n.t("no_cert_domains")}</div> }.into_any()
                     } else {
                         view! {
                             <div class="cert-list">
@@ -364,8 +365,8 @@ pub fn CertsPage() -> impl IntoView {
                                     let badge_class = status_class(&d.status);
                                     let expires = d.expires_at.clone().unwrap_or_else(|| "-".to_string());
                                     let error_view = match d.error.clone() {
-                                        Some(err) => view! { <div class="cert-error">{err}</div> }.into_view(),
-                                        None => view! {}.into_view(),
+                                        Some(err) => view! { <div class="cert-error">{err}</div> }.into_any(),
+                                        None => view! {}.into_any(),
                                     };
                                     view! {
                                         <div class="cert-item">
@@ -393,7 +394,7 @@ pub fn CertsPage() -> impl IntoView {
                                     }
                                 }).collect::<Vec<_>>()}
                             </div>
-                        }.into_view()
+                        }.into_any()
                     }
                 }
             }}

@@ -1,7 +1,8 @@
 use crate::auth::Auth;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
-use leptos::*;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde::Deserialize;
 
 #[derive(Deserialize, Clone)]
@@ -15,9 +16,9 @@ struct Status {
 pub fn StatusPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
-    let status = create_rw_signal::<Option<Status>>(None);
+    let status = RwSignal::new(None::<Status>);
 
-    create_effect(move |_| {
+    Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(s) = auth.sign(Request::get("/api/status")).send().await {
                 if let Ok(s) = s.json::<Status>().await {
@@ -47,8 +48,8 @@ pub fn StatusPage() -> impl IntoView {
                                 <div class="stat-value">{s.port}</div>
                             </div>
                         </div>
-                    }.into_view(),
-                    None => view! { <p>{move || i18n.t("loading")}</p> }.into_view(),
+                    }.into_any(),
+                    None => view! { <p>{move || i18n.t("loading")}</p> }.into_any(),
                 }}
             </div>
         </div>
