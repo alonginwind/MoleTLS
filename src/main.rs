@@ -11,7 +11,7 @@ mod tls;
 
 use axum::{
     body::Body,
-    extract::Request,
+    extract::{Request, State},
     http::{header, HeaderValue, Response, StatusCode},
     middleware::{from_fn, from_fn_with_state, Next},
     response::IntoResponse,
@@ -56,15 +56,23 @@ async fn main() {
         .merge(api_routes)
         .fallback(serve_ui)
         .layer(from_fn(security_headers))
-        .with_state(state);
+        .with_state(state.clone());
 
-    // Admin UI/API is plaintext HTTP: listen on loopback only and access it
-    // through the TLS reverse proxy (or localhost).
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", LISTEN_PORT))
+    // Admin UI/API is plaintext HTTP: defaults to loopback and can be exposed
+    // on another address for initial setup via --admin-bind / MOLETLS_ADMIN_BIND.
+    let listener = tokio::net::TcpListener::bind(state.admin_bind)
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("failed to bind admin UI on {}: {e}", state.admin_bind));
     tracing::info!("Listening on {}", listener.local_addr().unwrap());
-    tracing::info!("Open http://localhost:{LISTEN_PORT}/");
+    if state.admin_bind.ip().is_loopback() {
+        tracing::info!("Open http://localhost:{LISTEN_PORT}/");
+    } else {
+        tracing::warn!(
+            "Admin UI/API is exposed over plaintext HTTP on {}; restrict access and change the default password",
+            state.admin_bind
+        );
+        tracing::info!("Open http://{}:{}/", state.admin_bind.ip(), state.admin_bind.port());
+    }
     axum::serve(listener, app).await.unwrap();
 }
 
@@ -97,17 +105,22 @@ async fn security_headers(req: Request, next: Next) -> Response<Body> {
     resp
 }
 
-/// Fallback dispatcher for the admin port: embedded frontend for localhost, 404
-/// for everything else. Reverse proxy traffic is served by per-port listeners.
-async fn serve_ui(req: Request) -> Response<Body> {
+/// Fallback dispatcher for the admin port: embedded frontend for localhost, or
+/// for any host when the admin listener is bound to a non-loopback address,
+/// 404 for everything else. Reverse proxy traffic is served by per-port listeners.
+async fn serve_ui(State(state): State<AppState>, req: Request) -> Response<Body> {
     let req_host = proxy::host_header(&req);
 
     let method = req.method().clone();
     let raw_path = req.uri().path().to_string();
     let path = raw_path.trim_start_matches('/');
 
-    // Serve frontend assets only for localhost/127.0.0.1
-    if req_host == "localhost" || req_host == "127.0.0.1" {
+    // Serve frontend assets for localhost, or any host when the admin listener
+    // is intentionally exposed on a non-loopback address (e.g. router setup).
+    let allow_ui = !state.admin_bind.ip().is_loopback()
+        || req_host == "localhost"
+        || req_host == "127.0.0.1";
+    if allow_ui {
         // Chrome DevTools probes this path on every page load; answer silently.
         if path == ".well-known/appspecific/com.chrome.devtools.json" {
             return StatusCode::NO_CONTENT.into_response();

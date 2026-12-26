@@ -35,10 +35,25 @@
 ./build.sh release aarch64-musl    # aarch64-unknown-linux-musl
 # Output: ./target/aarch64-unknown-linux-gnu/release/mole-tls (or ...-musl/...)
 
-# Open http://localhost:7999/ (admin UI + API only, bound to 127.0.0.1;
+# Open http://localhost:7999/ (admin UI + API defaults to 127.0.0.1;
 # use the TLS reverse proxy for remote access)
 # Proxies listen on the ports configured per entry
 ```
+
+Admin UI/API listens on `127.0.0.1:7999` by default. For first-time setup on a
+headless router where no reverse proxy exists yet, bind it to a reachable address
+temporarily:
+
+```bash
+MOLETLS_ADMIN_BIND=0.0.0.0 ./mole-tls
+# or: ./mole-tls --admin-bind 0.0.0.0
+# or a specific address/port: ./mole-tls --admin-bind 192.168.1.2:7999
+# then open http://<router-ip>:7999/
+```
+
+This exposes the admin UI over plaintext HTTP; use it only during initial setup
+(or inside a trusted LAN), change the default password, and switch back to the
+loopback default (or firewall the port) once the TLS reverse proxy is configured.
 
 Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
 the account is written to `account.json` in the working directory (bcrypt hash, owner-only

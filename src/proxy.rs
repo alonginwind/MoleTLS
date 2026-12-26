@@ -40,6 +40,7 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
     pub stun: Arc<StunState>,
+    pub admin_bind: std::net::SocketAddr,
 }
 
 /// Loads the persisted proxy entries; a missing file means no entries yet.
@@ -81,6 +82,7 @@ impl AppState {
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
             stun: Arc::new(StunState::new()),
+            admin_bind: crate::status::admin_bind_addr(),
         }
     }
 }
