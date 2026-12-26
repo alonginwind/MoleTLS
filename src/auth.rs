@@ -1,16 +1,23 @@
-// Admin account storage and Basic-auth protection for the admin API (/api/*).
+// Admin account storage, session handling and auth for the admin API (/api/*).
 
 use crate::proxy::AppState;
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Json, Response},
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Account file (relative to the working directory), holding the bcrypt hash.
 const ACCOUNT_FILE: &str = "account.json";
@@ -18,7 +25,13 @@ const DEFAULT_USER: &str = "admin";
 const DEFAULT_PASS: &str = "admin";
 // bcrypt cost: 10 keeps the per-request check fast enough while remaining strong.
 const BCRYPT_COST: u32 = 10;
-const MIN_PASSWORD_LEN: usize = 4;
+const MIN_PASSWORD_LEN: usize = 8;
+// Login session cookie settings.
+const SESSION_COOKIE: &str = "mole_tls_session";
+const SESSION_TTL_SECS: u64 = 12 * 60 * 60;
+// Consecutive failed credential attempts allowed per 15-minute window.
+const MAX_FAILURES: u32 = 5;
+const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -27,8 +40,19 @@ pub struct Account {
 }
 
 #[derive(Serialize)]
+pub struct SessionResponse {
+    pub authenticated: bool,
+}
+
+#[derive(Serialize)]
 pub struct AccountInfo {
     pub username: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +60,148 @@ pub struct UpdateAccountRequest {
     pub current_password: String,
     pub username: String,
     pub new_password: Option<String>,
+}
+
+/// In-memory admin sessions (keyed by SHA-256 of the cookie token) and a
+/// global failed-attempt limiter shared by login and Basic auth.
+pub struct AuthState {
+    sessions: Mutex<HashMap<String, u64>>,
+    failures: Mutex<FailureWindow>,
+}
+
+struct FailureWindow {
+    count: u32,
+    start: Instant,
+}
+
+impl AuthState {
+    pub fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            failures: Mutex::new(FailureWindow {
+                count: 0,
+                start: Instant::now(),
+            }),
+        }
+    }
+
+    /// Creates a new session and returns its raw token (only the hash is kept).
+    fn issue(&self) -> Option<String> {
+        let mut bytes = [0u8; 32];
+        SystemRandom::new().fill(&mut bytes).ok()?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let expires_at = now_secs() + SESSION_TTL_SECS;
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(hash_token(&token), expires_at);
+        Some(token)
+    }
+
+    fn is_valid(&self, token: &str) -> bool {
+        let key = hash_token(token);
+        let mut sessions = self.sessions.lock().unwrap();
+        match sessions.get(&key) {
+            Some(&expires_at) if expires_at > now_secs() => true,
+            Some(_) => {
+                sessions.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn revoke(&self, token: &str) {
+        self.sessions.lock().unwrap().remove(&hash_token(token));
+    }
+
+    fn revoke_all(&self) {
+        self.sessions.lock().unwrap().clear();
+    }
+
+    fn rate_limited(&self) -> bool {
+        let failures = self.failures.lock().unwrap();
+        failures.count >= MAX_FAILURES && failures.start.elapsed() < FAILURE_WINDOW
+    }
+
+    fn record_failure(&self) {
+        let mut failures = self.failures.lock().unwrap();
+        if failures.start.elapsed() >= FAILURE_WINDOW {
+            failures.count = 0;
+            failures.start = Instant::now();
+        }
+        failures.count += 1;
+    }
+
+    fn reset_failures(&self) {
+        let mut failures = self.failures.lock().unwrap();
+        failures.count = 0;
+        failures.start = Instant::now();
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn hash_token(token: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest.as_ref())
+}
+
+fn session_cookie(token: &str, secure: bool) -> String {
+    let mut cookie = format!(
+        "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}"
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+fn clear_cookie(secure: bool) -> String {
+    let mut cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+fn is_https(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+fn add_cookie(resp: &mut Response<Body>, cookie: &str) {
+    match HeaderValue::from_str(cookie) {
+        Ok(value) => {
+            resp.headers_mut().insert(header::SET_COOKIE, value);
+        }
+        Err(e) => tracing::error!("invalid Set-Cookie header: {e}"),
+    }
+}
+
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookies.split(';') {
+        if let Some((name, value)) = part.trim().split_once('=') {
+            let value = value.trim();
+            if name.trim() == SESSION_COOKIE && !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
+    (status, Json(serde_json::json!({ "error": code }))).into_response()
 }
 
 impl Account {
@@ -106,41 +272,102 @@ async fn hash_password(password: String) -> Option<String> {
         .flatten()
 }
 
-/// Rejects admin API requests that don't carry valid Basic credentials.
+/// Verifies credentials and creates a session cookie, without requiring auth.
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response<Body> {
+    if state.auth.rate_limited() {
+        tracing::warn!("login rate limited");
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
+    }
+    let account = state.account.read().unwrap().clone();
+    // Always run bcrypt so a wrong username is not revealed by response timing.
+    let pass_ok = verify_password(req.password, account.password_hash.clone()).await;
+    if req.username != account.username || !pass_ok {
+        state.auth.record_failure();
+        tracing::warn!("failed login attempt for user {}", req.username);
+        return api_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
+    }
+    state.auth.reset_failures();
+    let Some(token) = state.auth.issue() else {
+        tracing::error!("failed to generate session token");
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+    };
+    let cookie = session_cookie(&token, is_https(&headers));
+    tracing::info!("admin logged in: {}", account.username);
+    let mut resp = (
+        StatusCode::OK,
+        Json(serde_json::json!({ "username": account.username })),
+    )
+        .into_response();
+    add_cookie(&mut resp, &cookie);
+    resp
+}
+
+/// Revokes the current session (if any) and clears the session cookie.
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response<Body> {
+    if let Some(token) = session_token(&headers) {
+        state.auth.revoke(&token);
+    }
+    let cookie = clear_cookie(is_https(&headers));
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    add_cookie(&mut resp, &cookie);
+    resp
+}
+
+/// Reports whether the request carries a valid session cookie without
+/// triggering an auth-failure warning (used by the UI on startup).
+pub async fn session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<SessionResponse> {
+    let authenticated = session_token(&headers)
+        .map(|token| state.auth.is_valid(&token))
+        .unwrap_or(false);
+    Json(SessionResponse { authenticated })
+}
+
+/// Rejects admin API requests without a valid session cookie or Basic credentials.
 /// Mounted by main.rs via `middleware::from_fn_with_state(state, require_auth)`.
 pub async fn require_auth(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response<Body> {
+    if let Some(token) = session_token(req.headers()) {
+        if state.auth.is_valid(&token) {
+            return next.run(req).await;
+        }
+    }
+
     if let Some((user, pass)) = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_basic)
     {
+        if state.auth.rate_limited() {
+            tracing::warn!("authentication rate limited");
+            return api_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
+        }
         let account = state.account.read().unwrap().clone();
         // Always run bcrypt so a wrong username is not revealed by response timing.
         let pass_ok = verify_password(pass, account.password_hash.clone()).await;
         if user == account.username && pass_ok {
+            state.auth.reset_failures();
             return next.run(req).await;
         }
+        state.auth.record_failure();
     }
 
     tracing::warn!("unauthorized: {} {}", req.method(), req.uri());
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({ "error": "unauthorized" })),
-    )
-        .into_response()
+    api_error(StatusCode::UNAUTHORIZED, "unauthorized")
 }
 
 fn bad_request(code: &'static str) -> Response<Body> {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": code })),
-    )
-        .into_response()
+    api_error(StatusCode::BAD_REQUEST, code)
 }
 
 pub async fn get_account(State(state): State<AppState>) -> Json<AccountInfo> {
@@ -153,6 +380,7 @@ pub async fn get_account(State(state): State<AppState>) -> Json<AccountInfo> {
 /// Updates the admin username and/or password (empty `new_password` keeps the old one).
 pub async fn update_account(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<UpdateAccountRequest>,
 ) -> Response<Body> {
     let username = req.username.trim().to_string();
@@ -203,6 +431,14 @@ pub async fn update_account(
         username: updated.username.clone(),
     };
     *state.account.write().unwrap() = updated;
-    tracing::info!("account updated: {}", info.username);
-    (StatusCode::OK, Json(info)).into_response()
+    // Credential changes invalidate every old session; issue a fresh one for
+    // the browser making this request so it stays signed in.
+    state.auth.revoke_all();
+    let mut resp = (StatusCode::OK, Json(info)).into_response();
+    match state.auth.issue() {
+        Some(token) => add_cookie(&mut resp, &session_cookie(&token, is_https(&headers))),
+        None => tracing::error!("failed to generate session token after account update"),
+    }
+    tracing::info!("account updated");
+    resp
 }

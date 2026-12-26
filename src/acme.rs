@@ -101,6 +101,12 @@ impl AcmeConfig {
         fs::create_dir_all(CERTS_DIR)?;
         let tmp = format!("{CONFIG_FILE}.tmp");
         fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        // Contains the Cloudflare API token and EAB HMAC key: owner-only on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        }
         fs::rename(&tmp, CONFIG_FILE)
     }
 }
@@ -741,21 +747,23 @@ pub struct DomainView {
 #[derive(Serialize)]
 pub struct CertsResponse {
     pub directory_url: String,
-    pub eab_kid: String,
-    pub eab_hmac_key: String,
-    pub cf_api_token: String,
+    pub has_eab_kid: bool,
+    pub has_eab_hmac_key: bool,
+    pub has_cf_api_token: bool,
     pub domains: Vec<DomainView>,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateSettingsRequest {
     pub directory_url: String,
+    // None or empty keeps the stored value unchanged; EAB credentials and
+    // secrets are never echoed back.
     #[serde(default)]
-    pub eab_kid: String,
+    pub eab_kid: Option<String>,
     #[serde(default)]
-    pub eab_hmac_key: String,
+    pub eab_hmac_key: Option<String>,
     #[serde(default)]
-    pub cf_api_token: String,
+    pub cf_api_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -829,9 +837,9 @@ fn build_response(state: &AcmeState) -> CertsResponse {
         .collect();
     CertsResponse {
         directory_url: config.directory_url,
-        eab_kid: config.eab_kid,
-        eab_hmac_key: config.eab_hmac_key,
-        cf_api_token: config.cf_api_token,
+        has_eab_kid: !config.eab_kid.is_empty(),
+        has_eab_hmac_key: !config.eab_hmac_key.is_empty(),
+        has_cf_api_token: !config.cf_api_token.is_empty(),
         domains,
     }
 }
@@ -878,19 +886,50 @@ pub async fn update_settings(
     if !(directory_url.starts_with("http://") || directory_url.starts_with("https://")) {
         return api_error(StatusCode::BAD_REQUEST, "invalid_directory");
     }
-    let eab_kid = req.eab_kid.trim().to_string();
-    let eab_hmac_key = req.eab_hmac_key.trim().to_string();
-    if eab_kid.is_empty() != eab_hmac_key.is_empty()
-        || (!eab_hmac_key.is_empty() && decode_eab_key(&eab_hmac_key).is_none())
-    {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_eab");
-    }
+    // Empty EAB fields mean "keep the existing value"; they are never echoed back.
+    let new_eab_kid = req
+        .eab_kid
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let new_eab_hmac_key = req
+        .eab_hmac_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let new_cf_api_token = req
+        .cf_api_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
     let save_result = {
         let mut config = state.acme.config.write().unwrap();
+        let invalid_eab = {
+            let effective_eab_kid = new_eab_kid
+                .as_deref()
+                .unwrap_or(config.eab_kid.as_str());
+            let effective_eab_key = new_eab_hmac_key
+                .as_deref()
+                .unwrap_or(config.eab_hmac_key.as_str());
+            effective_eab_kid.is_empty() != effective_eab_key.is_empty()
+                || (!effective_eab_key.is_empty() && decode_eab_key(effective_eab_key).is_none())
+        };
+        if invalid_eab {
+            return api_error(StatusCode::BAD_REQUEST, "invalid_eab");
+        }
         config.directory_url = directory_url;
-        config.eab_kid = eab_kid;
-        config.eab_hmac_key = eab_hmac_key;
-        config.cf_api_token = req.cf_api_token.trim().to_string();
+        if let Some(kid) = new_eab_kid {
+            config.eab_kid = kid;
+        }
+        if let Some(key) = new_eab_hmac_key {
+            config.eab_hmac_key = key;
+        }
+        if let Some(token) = new_cf_api_token {
+            config.cf_api_token = token;
+        }
         config.save()
     };
     if let Err(e) = save_result {

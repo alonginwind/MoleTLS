@@ -8,8 +8,10 @@
 - Proxy entries persisted to `proxies.json` and listeners restored on startup
 - Domain-based virtual hosting (match by Host header)
 - CRUD API for proxy configuration (`/api/services`)
-- Admin login required for every management operation (HTTP Basic)
+- Admin login required for every management operation (HttpOnly session cookie; HTTP Basic also accepted for API clients)
 - Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
+- ACME secrets stay server-side (`certs/config.json`, 0600) and are never echoed back by GET
+- Security headers on admin responses (CSP, nosniff, frame denial, HSTS over TLS)
 - ACME (RFC 8555) certificate automation with configurable directory + EAB and Cloudflare DNS-01 validation
 - Per-proxy listen port; entries with TLS enabled terminate HTTPS using the domain's SNI certificate
 - Header passthrough with Host override
@@ -34,7 +36,13 @@
 Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
 the account is written to `account.json` in the working directory (bcrypt hash, owner-only
 permissions). Change the username/password from the Settings page (账户管理) or the account
-API below; `account.json` survives restarts.
+API below; `account.json` survives restarts. New passwords must be at least 8 characters.
+The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
+session cookie (marked `Secure` when accessed through a TLS reverse proxy); passwords are no
+longer stored in browser storage. Logging out, changing credentials, or restarting the server
+invalidates sessions. Five consecutive failed login/Basic attempts within 15 minutes trigger
+temporary rate limiting (`429 too_many_attempts`). HTTP Basic remains available for curl/API
+clients over TLS.
 
 ### ACME certificates
 
@@ -44,7 +52,11 @@ API token and certificate domains, then click "申请/续期" to issue or renew.
 (`*.example.com`) are supported through DNS-01. Certificates are stored under
 `certs/<domain>/fullchain.pem` and `certs/<domain>/privkey.pem` (wildcards use `_` in place
 of `*`, e.g. `certs/_.example.com/`); the ACME account key lives in `certs/account_key.pem`
-and settings in `certs/config.json`.
+and settings (including the EAB Key ID, EAB HMAC key and Cloudflare token) in
+`certs/config.json` with owner-only permissions. EAB credentials and secrets are write-only
+through the API: responses only report `has_eab_kid` / `has_eab_hmac_key` /
+`has_cf_api_token`, and leaving those fields empty on save keeps the stored value. Restrict
+the Cloudflare token to `Zone:DNS:Edit` for the required zone(s).
 
 DNS-01 validation via Cloudflare requires:
 
@@ -78,9 +90,15 @@ entries on the same port; the base domain itself does not match).
 # Frontend page
 curl http://localhost:7999/
 
-# Admin API (login required)
+# Admin API (login required; Basic auth still works for scripts)
 curl -u admin:admin http://localhost:7999/api/status
 # {"status":"running","backend":"httpbin.org","port":7999}
+
+# Cookie session flow used by the browser (cookie jar holds the session)
+curl -c cookies.txt -X POST http://localhost:7999/api/login \
+  -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin"}'
+curl -b cookies.txt http://localhost:7999/api/status
+curl -b cookies.txt -X POST http://localhost:7999/api/logout
 
 # Without credentials -> 401
 curl http://localhost:7999/api/status
@@ -115,7 +133,7 @@ curl -u admin:admin -X POST http://localhost:7999/api/account \
 # Show ACME settings and certificate domains
 curl -u admin:admin http://localhost:7999/api/certs
 
-# Update ACME settings (directory URL, EAB credentials, Cloudflare API token)
+# Update ACME settings (empty/omitted secret fields keep their stored values)
 curl -u admin:admin -X POST http://localhost:7999/api/certs/settings \
   -H 'Content-Type: application/json' \
   -d '{"directory_url":"https://acme.freessl.cn/directory","eab_kid":"kid","eab_hmac_key":"hmac","cf_api_token":"cf-token"}'
@@ -144,7 +162,7 @@ curl -u admin:admin -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
 | hyper-util | HTTP client |
 | rust-embed | Embed frontend assets |
 | serde / serde_json | JSON serialization |
-| base64 | Basic auth header |
+| base64 | Basic auth parsing and session token encoding |
 | bcrypt | Password hash storage/verification |
 | reqwest | ACME HTTPS client (rustls) |
 | ring | ES256 JWS signing + account key |
@@ -163,7 +181,6 @@ curl -u admin:admin -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
 | leptos | WASM UI framework |
 | gloo-net | HTTP client for WASM |
 | serde | JSON deserialization |
-| base64 | Basic auth header |
 
 ## Project Structure
 
@@ -173,8 +190,8 @@ MoleTLS/
 ├── build.sh            # Build script (debug/release)
 ├── README.md
 ├── src/
-│   ├── main.rs         # Routing + fallback dispatcher
-│   ├── auth.rs         # Admin account + Basic auth middleware
+│   ├── main.rs         # Routing + security headers + fallback dispatcher
+│   ├── auth.rs         # Admin account + login sessions + auth middleware
 │   ├── acme.rs         # ACME client (RFC 8555) + issuance flow
 │   ├── tls.rs          # SNI certificate resolver for HTTPS listeners
 │   ├── listeners.rs    # Dynamic per-port HTTP/TLS proxy listeners
@@ -216,7 +233,10 @@ reverse proxy entries and `certs/` for ACME config, account key and issued certi
 ```
 Single Binary (mole-tls)
 ├── Embedded Frontend (WASM + JS + HTML)
-├── Admin API (HTTP Basic, account stored in account.json)
+├── Admin API (session cookie or HTTP Basic, account stored in account.json)
+│   ├── POST   /api/login        → Sign in, sets HttpOnly session cookie
+│   ├── POST   /api/logout       → Revoke session and clear cookie
+│   ├── GET    /api/session      → Check whether the session cookie is valid
 │   ├── GET    /api/status       → Server status
 │   ├── GET    /api/services     → List proxy configs
 │   ├── POST   /api/services     → Add proxy config

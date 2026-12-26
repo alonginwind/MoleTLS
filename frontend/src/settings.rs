@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 
-const MIN_PASSWORD_LEN: usize = 4;
+const MIN_PASSWORD_LEN: usize = 8;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct AccountInfo {
@@ -51,7 +51,7 @@ pub fn SettingsPage() -> impl IntoView {
     // Load the current account name on mount.
     Effect::new(move |_| {
         spawn_local(async move {
-            if let Ok(resp) = auth.sign(Request::get("/api/account")).send().await {
+            if let Ok(resp) = Request::get("/api/account").send().await {
                 if let Ok(info) = resp.json::<AccountInfo>().await {
                     account.set(info.username.clone());
                     new_username.set(info.username);
@@ -121,12 +121,10 @@ pub fn SettingsPage() -> impl IntoView {
                         username: username.clone(),
                         new_password: if new_pw.is_empty() { None } else { Some(new_pw.clone()) },
                     };
-                    // Password to keep in the session after a successful update.
-                    let next_password = if new_pw.is_empty() { cur } else { new_pw };
                     message.set(None);
 
                     spawn_local(async move {
-                        let req = match auth.sign(Request::post("/api/account")).json(&payload) {
+                        let req = match Request::post("/api/account").json(&payload) {
                             Ok(req) => req,
                             Err(_) => {
                                 message.set(Some(("account_update_failed", false)));
@@ -147,9 +145,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 .map(|info| info.username)
                                 .unwrap_or_else(|_| payload.username.clone());
                             account.set(saved.clone());
-                            new_username.set(saved.clone());
-                            // The old Authorization header is now stale; re-sign with the new credentials.
-                            auth.sign_in(Auth::basic(&saved, &next_password));
+                            new_username.set(saved);
                             current_password.set(String::new());
                             new_password.set(String::new());
                             confirm_password.set(String::new());
@@ -224,7 +220,15 @@ pub fn SettingsPage() -> impl IntoView {
                     {move || i18n.t("save_btn")}
                 </button>
             </form>
-            <button class="lang-btn" on:click=move |_| auth.sign_out()>
+            <button
+                class="lang-btn"
+                on:click=move |_| {
+                    spawn_local(async move {
+                        let _ = Request::post("/api/logout").send().await;
+                        auth.sign_out();
+                    });
+                }
+            >
                 {move || i18n.t("logout")}
             </button>
         </div>

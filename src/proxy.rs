@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use crate::acme::AcmeState;
-use crate::auth::Account;
+use crate::auth::{Account, AuthState};
 use crate::listeners::Listeners;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,7 @@ pub struct AppState {
     pub proxies: Arc<RwLock<Vec<ProxyConfig>>>,
     pub listeners: Listeners,
     pub account: Arc<RwLock<Account>>,
+    pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
 }
 
@@ -70,6 +71,7 @@ impl AppState {
             proxies: Arc::new(RwLock::new(load_proxies())),
             listeners: Listeners::default(),
             account: Arc::new(RwLock::new(Account::load_or_init())),
+            auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
         }
     }
@@ -141,11 +143,16 @@ async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
 
     let mut builder = hyper::Request::builder().method(method).uri(&uri);
     for (k, v) in &parts.headers {
-        if k != "host" {
+        if k != "host" && k != "x-forwarded-proto" {
             builder = builder.header(k, v);
         }
     }
     builder = builder.header("Host", target_host);
+    // Tells the admin API whether the client connected to us over TLS.
+    builder = builder.header(
+        "X-Forwarded-Proto",
+        if config.tls { "https" } else { "http" },
+    );
 
     let outbound = match builder.body(body) {
         Ok(req) => req,

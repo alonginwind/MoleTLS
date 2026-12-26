@@ -1,4 +1,3 @@
-use crate::auth::Auth;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
@@ -8,9 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 struct CertsResponse {
     directory_url: String,
-    eab_kid: String,
-    eab_hmac_key: String,
-    cf_api_token: String,
+    has_eab_kid: bool,
+    has_eab_hmac_key: bool,
+    has_cf_api_token: bool,
     domains: Vec<DomainView>,
 }
 
@@ -30,9 +29,9 @@ struct ApiError {
 #[derive(Serialize)]
 struct UpdateSettings {
     directory_url: String,
-    eab_kid: String,
-    eab_hmac_key: String,
-    cf_api_token: String,
+    eab_kid: Option<String>,
+    eab_hmac_key: Option<String>,
+    cf_api_token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -76,7 +75,6 @@ fn status_class(status: &str) -> &'static str {
 #[component]
 pub fn CertsPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
-    let auth = use_context::<Auth>().expect("auth context");
 
     let data = RwSignal::new(None::<CertsResponse>);
     let directory_url = RwSignal::new(String::new());
@@ -92,12 +90,9 @@ pub fn CertsPage() -> impl IntoView {
     // Load ACME settings and certificate domains on mount.
     Effect::new(move |_| {
         spawn_local(async move {
-            if let Ok(resp) = auth.sign(Request::get("/api/certs")).send().await {
+            if let Ok(resp) = Request::get("/api/certs").send().await {
                 if let Ok(info) = resp.json::<CertsResponse>().await {
                     directory_url.set(info.directory_url.clone());
-                    eab_kid.set(info.eab_kid.clone());
-                    eab_hmac_key.set(info.eab_hmac_key.clone());
-                    cf_api_token.set(info.cf_api_token.clone());
                     data.set(Some(info));
                 }
             }
@@ -107,15 +102,13 @@ pub fn CertsPage() -> impl IntoView {
     let issue_domain = {
         let data = data;
         let issuing = issuing;
-        let auth = auth;
         move |domain: String| {
             issuing.set(Some(domain.clone()));
             spawn_local(async move {
-                if let Ok(resp) = auth
-                    .sign(Request::post(&format!(
+                if let Ok(resp) = Request::post(&format!(
                         "/api/certs/domains/{}/issue",
                         domain
-                    )))
+                    ))
                     .send()
                     .await
                 {
@@ -132,14 +125,12 @@ pub fn CertsPage() -> impl IntoView {
 
     let delete_domain = {
         let data = data;
-        let auth = auth;
         move |domain: String| {
             spawn_local(async move {
-                if let Ok(resp) = auth
-                    .sign(Request::delete(&format!(
+                if let Ok(resp) = Request::delete(&format!(
                         "/api/certs/domains/{}",
                         domain
-                    )))
+                    ))
                     .send()
                     .await
                 {
@@ -160,15 +151,18 @@ pub fn CertsPage() -> impl IntoView {
                 class="cert-form"
                 on:submit=move |ev| {
                     ev.prevent_default();
+                    let kid = eab_kid.get().trim().to_string();
+                    let eab_key = eab_hmac_key.get().trim().to_string();
+                    let cf_token = cf_api_token.get().trim().to_string();
                     let payload = UpdateSettings {
                         directory_url: directory_url.get().trim().to_string(),
-                        eab_kid: eab_kid.get().trim().to_string(),
-                        eab_hmac_key: eab_hmac_key.get().trim().to_string(),
-                        cf_api_token: cf_api_token.get().trim().to_string(),
+                        eab_kid: if kid.is_empty() { None } else { Some(kid) },
+                        eab_hmac_key: if eab_key.is_empty() { None } else { Some(eab_key) },
+                        cf_api_token: if cf_token.is_empty() { None } else { Some(cf_token) },
                     };
                     settings_msg.set(None);
                     spawn_local(async move {
-                        let req = match auth.sign(Request::post("/api/certs/settings")).json(&payload) {
+                        let req = match Request::post("/api/certs/settings").json(&payload) {
                             Ok(req) => req,
                             Err(_) => {
                                 settings_msg.set(Some(("cert_request_failed", false)));
@@ -185,9 +179,9 @@ pub fn CertsPage() -> impl IntoView {
                         if resp.ok() {
                             if let Ok(info) = resp.json::<CertsResponse>().await {
                                 directory_url.set(info.directory_url.clone());
-                                eab_kid.set(info.eab_kid.clone());
-                                eab_hmac_key.set(info.eab_hmac_key.clone());
-                                cf_api_token.set(info.cf_api_token.clone());
+                                eab_kid.set(String::new());
+                                eab_hmac_key.set(String::new());
+                                cf_api_token.set(String::new());
                                 data.set(Some(info));
                             }
                             settings_msg.set(Some(("settings_saved", true)));
@@ -217,7 +211,13 @@ pub fn CertsPage() -> impl IntoView {
                     <label class="form-label">{move || i18n.t("acme_eab_kid")}</label>
                     <input
                         class="form-input"
-                        placeholder=move || i18n.t("acme_eab_kid_placeholder")
+                        placeholder=move || {
+                            if data.get().map(|d| d.has_eab_kid).unwrap_or(false) {
+                                i18n.t("secret_configured_placeholder")
+                            } else {
+                                i18n.t("acme_eab_kid_placeholder")
+                            }
+                        }
                         prop:value=move || eab_kid.get()
                         on:input=move |ev| {
                             eab_kid.set(event_target_value(&ev));
@@ -229,7 +229,13 @@ pub fn CertsPage() -> impl IntoView {
                     <label class="form-label">{move || i18n.t("acme_eab_hmac")}</label>
                     <input
                         class="form-input"
-                        placeholder=move || i18n.t("acme_eab_hmac_placeholder")
+                        placeholder=move || {
+                            if data.get().map(|d| d.has_eab_hmac_key).unwrap_or(false) {
+                                i18n.t("secret_configured_placeholder")
+                            } else {
+                                i18n.t("acme_eab_hmac_placeholder")
+                            }
+                        }
                         prop:value=move || eab_hmac_key.get()
                         on:input=move |ev| {
                             eab_hmac_key.set(event_target_value(&ev));
@@ -242,7 +248,13 @@ pub fn CertsPage() -> impl IntoView {
                     <input
                         type="password"
                         class="form-input"
-                        placeholder=move || i18n.t("cf_api_token_placeholder")
+                        placeholder=move || {
+                            if data.get().map(|d| d.has_cf_api_token).unwrap_or(false) {
+                                i18n.t("secret_configured_placeholder")
+                            } else {
+                                i18n.t("cf_api_token_placeholder")
+                            }
+                        }
                         prop:value=move || cf_api_token.get()
                         on:input=move |ev| {
                             cf_api_token.set(event_target_value(&ev));
@@ -277,7 +289,7 @@ pub fn CertsPage() -> impl IntoView {
                     let payload = AddDomain { domain };
                     domain_msg.set(None);
                     spawn_local(async move {
-                        let req = match auth.sign(Request::post("/api/certs/domains")).json(&payload) {
+                        let req = match Request::post("/api/certs/domains").json(&payload) {
                             Ok(req) => req,
                             Err(_) => {
                                 domain_msg.set(Some(("cert_request_failed", false)));

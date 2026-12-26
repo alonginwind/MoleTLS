@@ -11,8 +11,8 @@ mod tls;
 use axum::{
     body::Body,
     extract::Request,
-    http::{Response, StatusCode},
-    middleware::from_fn_with_state,
+    http::{header, HeaderValue, Response, StatusCode},
+    middleware::{from_fn, from_fn_with_state, Next},
     response::IntoResponse,
     routing::{delete, get, post},
     Router,
@@ -27,6 +27,11 @@ async fn main() {
     let state = AppState::new();
     state.listeners.restore(&state).await;
 
+    let public_routes = Router::new()
+        .route("/api/login", post(auth::login))
+        .route("/api/logout", post(auth::logout))
+        .route("/api/session", get(auth::session));
+
     let api_routes = Router::new()
         .route("/api/status", get(status::status))
         .route("/api/services", get(services::list_services).post(services::add_service))
@@ -40,8 +45,10 @@ async fn main() {
         .layer(from_fn_with_state(state.clone(), auth::require_auth));
 
     let app = Router::new()
+        .merge(public_routes)
         .merge(api_routes)
         .fallback(serve_ui)
+        .layer(from_fn(security_headers))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", LISTEN_PORT))
@@ -50,6 +57,35 @@ async fn main() {
     tracing::info!("Listening on {}", listener.local_addr().unwrap());
     tracing::info!("Open http://localhost:{LISTEN_PORT}/");
     axum::serve(listener, app).await.unwrap();
+}
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Adds security response headers to every admin-port response (including
+/// proxied ones when the request came through a TLS listener).
+async fn security_headers(req: Request, next: Next) -> Response<Body> {
+    let is_https = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    if is_https {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    resp
 }
 
 /// Fallback dispatcher for the admin port: embedded frontend for localhost, 404

@@ -26,7 +26,16 @@ fn App() -> impl IntoView {
 
     // Everything behind the sidebar is only rendered once logged in.
     view! {
-        {move || if auth.is_logged_in() {
+        {move || if !auth.is_ready() {
+            view! {
+                <div class="login-page">
+                    <div class="card login-card">
+                        <div class="empty-state">{move || i18n.t("loading")}</div>
+                    </div>
+                </div>
+            }
+            .into_any()
+        } else if auth.is_logged_in() {
             view! {
                 <div class="app-layout">
                     <Sidebar page=page />

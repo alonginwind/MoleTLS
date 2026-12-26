@@ -1,71 +1,62 @@
 use crate::i18n::{I18n, Locale};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use gloo_net::http::{Request, RequestBuilder};
+use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use serde::{Deserialize, Serialize};
 
-// localStorage keeps the login across page reloads and browser restarts.
-const STORAGE_KEY: &str = "mole_tls_auth";
-
-fn read_stored_header() -> Option<String> {
-    web_sys::window()?
-        .local_storage()
-        .ok()??
-        .get_item(STORAGE_KEY)
-        .ok()?
+#[derive(Serialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
 }
 
-fn write_stored_header(header: Option<&str>) {
-    let Some(storage) = web_sys::window()
-        .and_then(|w| w.local_storage().ok())
-        .flatten()
-    else {
-        return;
-    };
-    let _ = match header {
-        Some(h) => storage.set_item(STORAGE_KEY, h),
-        None => storage.remove_item(STORAGE_KEY),
-    };
+#[derive(Deserialize)]
+struct SessionResponse {
+    authenticated: bool,
 }
 
-/// Admin session: holds the `Authorization` header value.
+/// Admin session: the server keeps sessions and sets an HttpOnly cookie, so
+/// the frontend only tracks whether the browser is signed in.
 #[derive(Clone, Copy)]
 pub struct Auth {
-    header: RwSignal<Option<String>>,
+    logged_in: RwSignal<bool>,
+    ready: RwSignal<bool>,
 }
 
 impl Auth {
     pub fn new() -> Self {
-        Self {
-            header: RwSignal::new(read_stored_header()),
-        }
+        let logged_in = RwSignal::new(false);
+        let ready = RwSignal::new(false);
+        // Probe the existing session cookie once on startup.
+        spawn_local(async move {
+            let logged_in_state = match Request::get("/api/session").send().await {
+                Ok(resp) => resp
+                    .json::<SessionResponse>()
+                    .await
+                    .map(|info| info.authenticated)
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+            logged_in.set(logged_in_state);
+            ready.set(true);
+        });
+        Self { logged_in, ready }
     }
 
-    /// Builds a Basic auth header from plain credentials.
-    pub fn basic(user: &str, pass: &str) -> String {
-        format!("Basic {}", STANDARD.encode(format!("{user}:{pass}")))
+    pub fn is_ready(&self) -> bool {
+        self.ready.get()
     }
 
     pub fn is_logged_in(&self) -> bool {
-        self.header.get().is_some()
+        self.logged_in.get()
     }
 
-    pub fn sign_in(&self, header: String) {
-        write_stored_header(Some(&header));
-        self.header.set(Some(header));
+    pub fn sign_in(&self) {
+        self.logged_in.set(true);
     }
 
     pub fn sign_out(&self) {
-        write_stored_header(None);
-        self.header.set(None);
-    }
-
-    /// Attaches the credentials to an admin API request.
-    pub fn sign(&self, rb: RequestBuilder) -> RequestBuilder {
-        match self.header.get() {
-            Some(header) => rb.header("authorization", &header),
-            None => rb,
-        }
+        self.logged_in.set(false);
     }
 }
 
@@ -75,7 +66,7 @@ pub fn LoginPage() -> impl IntoView {
     let auth = use_context::<Auth>().expect("auth context");
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
-    let failed = RwSignal::new(false);
+    let error = RwSignal::new(None::<&'static str>);
     let busy = RwSignal::new(false);
 
     view! {
@@ -86,23 +77,33 @@ pub fn LoginPage() -> impl IntoView {
                     class="login-form"
                     on:submit=move |ev| {
                         ev.prevent_default();
-                        let header = Auth::basic(&username.get(), &password.get());
+                        let payload = LoginRequest {
+                            username: username.get(),
+                            password: password.get(),
+                        };
                         busy.set(true);
-                        failed.set(false);
+                        error.set(None);
                         spawn_local(async move {
-                            // No dedicated login endpoint: the credentials are validated
-                            // by calling a protected API and checking the status code.
-                            let ok = Request::get("/api/services")
-                                .header("authorization", &header)
-                                .send()
-                                .await
-                                .map(|resp| resp.ok())
-                                .unwrap_or(false);
+                            let req = match Request::post("/api/login").json(&payload) {
+                                Ok(req) => req,
+                                Err(_) => {
+                                    busy.set(false);
+                                    error.set(Some("login_failed"));
+                                    return;
+                                }
+                            };
+                            let outcome: Result<(), &'static str> = match req.send().await {
+                                Ok(resp) if resp.ok() => Ok(()),
+                                Ok(resp) if resp.status() == 429 => Err("too_many_attempts"),
+                                Ok(_) | Err(_) => Err("login_failed"),
+                            };
                             busy.set(false);
-                            if ok {
-                                auth.sign_in(header);
-                            } else {
-                                failed.set(true);
+                            match outcome {
+                                Ok(()) => {
+                                    password.set(String::new());
+                                    auth.sign_in();
+                                }
+                                Err(key) => error.set(Some(key)),
                             }
                         });
                     }
@@ -113,7 +114,10 @@ pub fn LoginPage() -> impl IntoView {
                             class="form-input"
                             placeholder=move || i18n.t("username_placeholder")
                             prop:value=move || username.get()
-                            on:input=move |ev| username.set(event_target_value(&ev))
+                            on:input=move |ev| {
+                                username.set(event_target_value(&ev));
+                                error.set(None);
+                            }
                         />
                     </div>
                     <div class="form-group">
@@ -125,14 +129,13 @@ pub fn LoginPage() -> impl IntoView {
                             prop:value=move || password.get()
                             on:input=move |ev| {
                                 password.set(event_target_value(&ev));
-                                failed.set(false);
+                                error.set(None);
                             }
                         />
                     </div>
-                    {move || if failed.get() {
-                        view! { <div class="login-error">{i18n.t("login_failed")}</div> }.into_any()
-                    } else {
-                        view! {}.into_any()
+                    {move || match error.get() {
+                        Some(key) => view! { <div class="login-error">{i18n.t(key)}</div> }.into_any(),
+                        None => view! {}.into_any(),
                     }}
                     <button class="btn-primary" type="submit" prop:disabled=move || busy.get()>
                         {move || i18n.t("login_btn")}

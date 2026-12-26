@@ -1,4 +1,3 @@
-use crate::auth::Auth;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
@@ -35,7 +34,6 @@ fn error_key(code: &str) -> &'static str {
 #[component]
 pub fn ServicesPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
-    let auth = use_context::<Auth>().expect("auth context");
     let services = RwSignal::new(Vec::<Proxy>::new());
     let name = RwSignal::new(String::new());
     let domain = RwSignal::new(String::new());
@@ -47,7 +45,7 @@ pub fn ServicesPage() -> impl IntoView {
     // Fetch services on mount
     Effect::new(move |_| {
         spawn_local(async move {
-            if let Ok(resp) = auth.sign(Request::get("/api/services")).send().await {
+            if let Ok(resp) = Request::get("/api/services").send().await {
                 if let Ok(list) = resp.json::<Vec<Proxy>>().await {
                     services.set(list);
                 }
@@ -63,7 +61,6 @@ pub fn ServicesPage() -> impl IntoView {
         let port = port;
         let tls = tls;
         let form_error = form_error;
-        let auth = auth;
         move |_| {
             form_error.set(None);
             let parsed_port = match port.get().trim().parse::<u16>() {
@@ -84,7 +81,7 @@ pub fn ServicesPage() -> impl IntoView {
                 return;
             }
             spawn_local(async move {
-                let req = match auth.sign(Request::post("/api/services")).json(&proxy) {
+                let req = match Request::post("/api/services").json(&proxy) {
                     Ok(req) => req,
                     Err(_) => {
                         form_error.set(Some("service_request_failed"));
@@ -121,8 +118,7 @@ pub fn ServicesPage() -> impl IntoView {
         let services = services;
         let name = proxy_name.clone();
         spawn_local(async move {
-            if let Ok(resp) = auth
-                .sign(Request::delete(&format!("/api/services/{}", name)))
+            if let Ok(resp) = Request::delete(&format!("/api/services/{}", name))
                 .send()
                 .await
             {

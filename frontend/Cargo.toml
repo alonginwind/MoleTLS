@@ -7,5 +7,3 @@ edition = "2021"
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
-base64 = "0.22"
-web-sys = { version = "0.3", features = ["Window", "Storage"] }
