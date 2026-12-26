@@ -233,8 +233,8 @@ curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.tes
 | base64 | Basic auth parsing and session token encoding |
 | bcrypt | Password hash storage/verification |
 | reqwest | ACME HTTPS client (rustls) |
-| ring | ES256 JWS signing + account key |
-| rcgen | Certificate key / CSR generation |
+| aws-lc-rs | ES256 JWS signing, account key, SHA-256/HMAC, random and TLS provider |
+| rcgen | Certificate key / CSR generation (aws-lc-rs backend) |
 | pem | PEM encode/decode |
 | x509-parser | Certificate expiry parsing |
 | rustls / tokio-rustls | TLS 1.2/1.3 termination (aws-lc-rs provider, post-quantum key exchange) |

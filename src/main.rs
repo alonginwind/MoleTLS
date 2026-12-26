@@ -24,6 +24,9 @@ use status::LISTEN_PORT;
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
+    // reqwest is built without a bundled rustls provider, so install the
+    // process-wide aws-lc-rs provider before any TLS client or server starts.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let state = AppState::new();
     state.listeners.restore(&state).await;

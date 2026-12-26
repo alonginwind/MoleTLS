@@ -11,10 +11,10 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use ring::digest::{digest, SHA256};
-use ring::hmac;
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use aws_lc_rs::digest::{digest, SHA256};
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -195,8 +195,7 @@ impl AccountKey {
     }
 
     fn from_pkcs8(der: &[u8]) -> Result<Self, String> {
-        let rng = SystemRandom::new();
-        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der, &rng)
+        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der)
             .map_err(|e| format!("invalid account key: {e}"))?;
         let public: &[u8] = key_pair.public_key().as_ref();
         if public.len() != 65 || public[0] != 4 {
@@ -644,17 +643,15 @@ fn order_error(order: &Value) -> Option<String> {
 
 /// Generates a fresh P-256 key and CSR for the certificate, returning `(csr_der, key_pem)`.
 fn generate_csr(domain: &str) -> Result<(Vec<u8>, String), String> {
-    let key_pair = rcgen::KeyPair::generate(&rcgen::PKCS_ECDSA_P256_SHA256)
+    let key_pair = rcgen::KeyPair::generate()
         .map_err(|e| format!("failed to generate certificate key: {e}"))?;
     let key_pem = key_pair.serialize_pem();
-    let mut params = rcgen::CertificateParams::new(vec![domain.to_string()]);
-    params.key_pair = Some(key_pair);
-    let cert = rcgen::Certificate::from_params(params)
+    let params = rcgen::CertificateParams::new(vec![domain.to_string()])
         .map_err(|e| format!("failed to build CSR: {e}"))?;
-    let csr_der = cert
-        .serialize_request_der()
+    let csr = params
+        .serialize_request(&key_pair)
         .map_err(|e| format!("failed to serialise CSR: {e}"))?;
-    Ok((csr_der, key_pem))
+    Ok((csr.der().to_vec(), key_pem))
 }
 
 fn decode_eab_key(raw: &str) -> Option<Vec<u8>> {
