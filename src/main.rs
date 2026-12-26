@@ -51,7 +51,9 @@ async fn main() {
         .layer(from_fn(security_headers))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", LISTEN_PORT))
+    // Admin UI/API is plaintext HTTP: listen on loopback only and access it
+    // through the TLS reverse proxy (or localhost).
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", LISTEN_PORT))
         .await
         .unwrap();
     tracing::info!("Listening on {}", listener.local_addr().unwrap());

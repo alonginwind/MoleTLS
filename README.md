@@ -29,7 +29,8 @@
 # Run
 ./target/debug/mole-tls
 
-# Open http://localhost:7999/ (admin UI + API only)
+# Open http://localhost:7999/ (admin UI + API only, bound to 127.0.0.1;
+# use the TLS reverse proxy for remote access)
 # Proxies listen on the ports configured per entry
 ```
 

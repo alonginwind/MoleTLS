@@ -62,6 +62,11 @@ fn load_proxies() -> Vec<ProxyConfig> {
 pub fn save_proxies(proxies: &[ProxyConfig]) -> std::io::Result<()> {
     let tmp = format!("{PROXIES_FILE}.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(proxies).unwrap())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    }
     fs::rename(&tmp, PROXIES_FILE)
 }
 
