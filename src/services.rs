@@ -1,6 +1,6 @@
 // Admin API handlers for managing reverse proxy entries (/api/services).
 
-use crate::proxy::{AppState, ProxyConfig};
+use crate::proxy::{save_proxies, AppState, ProxyConfig};
 use crate::status::LISTEN_PORT;
 use axum::{
     body::Body,
@@ -43,12 +43,23 @@ pub async fn add_service(
         {
             return api_error(StatusCode::CONFLICT, "port_protocol_conflict");
         }
-        proxies.push(config.clone());
+        let mut updated = proxies.clone();
+        updated.push(config.clone());
+        if let Err(e) = save_proxies(&updated) {
+            tracing::error!("failed to persist proxies: {}", e);
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+        }
+        *proxies = updated;
     }
     if let Err(e) = state.listeners.ensure(&state, config.port, config.tls).await {
         let mut proxies = state.proxies.write().unwrap();
         if let Some(pos) = proxies.iter().position(|p| same_entry(p, &config)) {
-            proxies.remove(pos);
+            let mut updated = proxies.clone();
+            updated.remove(pos);
+            if let Err(e) = save_proxies(&updated) {
+                tracing::error!("failed to persist proxies after rollback: {}", e);
+            }
+            *proxies = updated;
         }
         tracing::error!("failed to listen on port {}: {}", config.port, e);
         return api_error(StatusCode::CONFLICT, "port_bind_failed");
@@ -71,7 +82,16 @@ pub async fn delete_service(
     let removed_port = {
         let mut services = state.proxies.write().unwrap();
         match services.iter().position(|s| s.name == name) {
-            Some(pos) => Some(services.remove(pos).port),
+            Some(pos) => {
+                let mut updated = services.clone();
+                let removed = updated.remove(pos);
+                if let Err(e) = save_proxies(&updated) {
+                    tracing::error!("failed to persist proxies: {}", e);
+                    return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+                }
+                *services = updated;
+                Some(removed.port)
+            }
             None => None,
         }
     };

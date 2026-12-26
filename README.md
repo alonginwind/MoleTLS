@@ -5,6 +5,7 @@
 ## Features
 
 - Dynamic reverse proxy with configurable routing rules, listen ports and per-entry TLS
+- Proxy entries persisted to `proxies.json` and listeners restored on startup
 - Domain-based virtual hosting (match by Host header)
 - CRUD API for proxy configuration (`/api/services`)
 - Admin login required for every management operation (HTTP Basic)
@@ -57,7 +58,9 @@ DNS-01 validation via Cloudflare requires:
 
 ### Proxy entries and TLS
 
-Each reverse proxy entry has a name, domain, target URL, listen port and TLS toggle. Adding an
+Each reverse proxy entry has a name, domain, target URL, listen port and TLS toggle. Entries are
+saved to `proxies.json` on add/delete and reloaded at startup, which re-binds their listeners.
+Adding an
 entry binds its listen port (port 7999 is reserved for the admin UI); deleting the last entry on
 a port stops that listener. Entries sharing a port share one listener and are dispatched by SNI
 (TLS) / Host header (HTTP); a port cannot mix TLS and plaintext entries. When TLS is enabled the
@@ -205,8 +208,8 @@ MoleTLS/
     └── debug/          # Debug builds
 ```
 
-Runtime files (working directory): `account.json` for the admin account and `certs/` for ACME
-config, account key and issued certificates.
+Runtime files (working directory): `account.json` for the admin account, `proxies.json` for
+reverse proxy entries and `certs/` for ACME config, account key and issued certificates.
 
 ## Architecture
 

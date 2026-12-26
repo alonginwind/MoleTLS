@@ -25,6 +25,7 @@ async fn main() {
     tracing_subscriber::fmt::init();
 
     let state = AppState::new();
+    state.listeners.restore(&state).await;
 
     let api_routes = Router::new()
         .route("/api/status", get(status::status))

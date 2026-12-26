@@ -82,6 +82,7 @@ pub fn t(key: &str) -> &'static str {
         "port_reserved" => "端口 7999 已被管理界面占用",
         "port_protocol_conflict" => "该端口已用于其他协议（同一端口不能混用 HTTP 与 HTTPS）",
         "port_bind_failed" => "端口监听失败（可能已被占用）",
+        "save_failed" => "配置保存失败",
         "service_not_found" => "反代配置不存在",
         "service_request_failed" => "操作失败",
         _ => "??",

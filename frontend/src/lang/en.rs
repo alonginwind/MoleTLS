@@ -82,6 +82,7 @@ pub fn t(key: &str) -> &'static str {
         "port_reserved" => "Port 7999 is reserved for the admin UI",
         "port_protocol_conflict" => "Port is already used with the other protocol (HTTP and HTTPS cannot share a port)",
         "port_bind_failed" => "Failed to listen on port (already in use?)",
+        "save_failed" => "Failed to save configuration",
         "service_not_found" => "Proxy entry not found",
         "service_request_failed" => "Request failed",
         _ => "??",

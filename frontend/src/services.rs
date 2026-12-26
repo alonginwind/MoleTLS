@@ -26,6 +26,7 @@ fn error_key(code: &str) -> &'static str {
         "port_reserved" => "port_reserved",
         "port_protocol_conflict" => "port_protocol_conflict",
         "port_bind_failed" => "port_bind_failed",
+        "save_failed" => "save_failed",
         "service_not_found" => "service_not_found",
         _ => "service_request_failed",
     }

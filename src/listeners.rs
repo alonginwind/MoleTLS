@@ -1,6 +1,7 @@
 // Per-port listeners for reverse proxy entries.
 
 use crate::proxy::{self, AppState};
+use crate::status::LISTEN_PORT;
 use crate::tls;
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -50,6 +51,30 @@ impl Listeners {
         let scheme = if tls { "HTTPS" } else { "HTTP" };
         tracing::info!("{} listener started on port {}", scheme, port);
         Ok(())
+    }
+
+    /// Starts listeners for all proxy entries loaded from disk at startup.
+    pub async fn restore(&self, state: &AppState) {
+        let targets: Vec<(u16, bool)> = {
+            let proxies = state.proxies.read().unwrap();
+            let mut targets = Vec::new();
+            for p in proxies.iter() {
+                if p.port == 0 || p.port == LISTEN_PORT {
+                    tracing::warn!("skipping persisted proxy {} with reserved port {}", p.name, p.port);
+                    continue;
+                }
+                let target = (p.port, p.tls);
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+            targets
+        };
+        for (port, tls) in targets {
+            if let Err(e) = self.ensure(state, port, tls).await {
+                tracing::error!("failed to restore listener on port {}: {}", port, e);
+            }
+        }
     }
 
     /// Stops the listener for `port` once no proxy entry uses it anymore.

@@ -11,7 +11,11 @@ use crate::auth::Account;
 use crate::listeners::Listeners;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::sync::{Arc, LazyLock, RwLock};
+
+// Proxy entries file (relative to the working directory).
+const PROXIES_FILE: &str = "proxies.json";
 
 // Reuse a single client for connection pooling
 static HTTP_CLIENT: LazyLock<Client<hyper_util::client::legacy::connect::HttpConnector, Body>> =
@@ -35,10 +39,35 @@ pub struct AppState {
     pub acme: Arc<AcmeState>,
 }
 
+/// Loads the persisted proxy entries; a missing file means no entries yet.
+fn load_proxies() -> Vec<ProxyConfig> {
+    match fs::read_to_string(PROXIES_FILE) {
+        Ok(raw) => match serde_json::from_str::<Vec<ProxyConfig>>(&raw) {
+            Ok(proxies) => proxies,
+            Err(e) => {
+                tracing::error!("failed to parse {PROXIES_FILE}: {e}; starting with no proxies");
+                Vec::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            tracing::error!("failed to read {PROXIES_FILE}: {e}; starting with no proxies");
+            Vec::new()
+        }
+    }
+}
+
+/// Persists the proxy entries atomically.
+pub fn save_proxies(proxies: &[ProxyConfig]) -> std::io::Result<()> {
+    let tmp = format!("{PROXIES_FILE}.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(proxies).unwrap())?;
+    fs::rename(&tmp, PROXIES_FILE)
+}
+
 impl AppState {
     pub fn new() -> Self {
         AppState {
-            proxies: Arc::new(RwLock::new(Vec::new())),
+            proxies: Arc::new(RwLock::new(load_proxies())),
             listeners: Listeners::default(),
             account: Arc::new(RwLock::new(Account::load_or_init())),
             acme: Arc::new(AcmeState::new()),
