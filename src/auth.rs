@@ -61,6 +61,7 @@ pub struct LoginRequest {
 
 #[derive(Deserialize)]
 pub struct UpdateAccountRequest {
+    #[serde(default)]
     pub current_password: String,
     pub username: String,
     pub new_password: Option<String>,
@@ -439,7 +440,11 @@ pub async fn update_account(
     }
 
     let current = state.account.read().unwrap().clone();
-    if !verify_password(req.current_password, current.password_hash.clone()).await {
+    // The forced first-login password change already authenticated with the
+    // current credentials, so it does not need to verify them again.
+    if !current.must_change_password
+        && !verify_password(req.current_password, current.password_hash.clone()).await
+    {
         return bad_request("wrong_password");
     }
     if current.must_change_password && new_password.is_empty() {

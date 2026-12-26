@@ -149,10 +149,11 @@ entries on the same port; the base domain itself does not match).
 
 ```bash
 # Mandatory first step after a fresh start: default password must be changed first
-# (other admin APIs return 403 password_change_required until then)
+# (other admin APIs return 403 password_change_required until then; the forced
+# change does not re-verify the current password)
 curl -u admin:admin -X POST http://localhost:7999/api/account \
   -H 'Content-Type: application/json' \
-  -d '{"current_password":"admin","username":"admin","new_password":"newsecret"}'
+  -d '{"username":"admin","new_password":"newsecret"}'
 
 # Frontend page
 curl http://localhost:7999/

@@ -232,7 +232,6 @@ pub fn LoginPage() -> impl IntoView {
 pub fn ForcePasswordChange() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
     let auth = use_context::<Auth>().expect("auth context");
-    let current_password = RwSignal::new(String::new());
     let new_password = RwSignal::new(String::new());
     let confirm_password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<&'static str>);
@@ -247,13 +246,8 @@ pub fn ForcePasswordChange() -> impl IntoView {
                     class="login-form"
                     on:submit=move |ev| {
                         ev.prevent_default();
-                        let cur = current_password.get();
                         let new_pw = new_password.get();
                         let confirm = confirm_password.get();
-                        if cur.is_empty() {
-                            error.set(Some("current_password_required"));
-                            return;
-                        }
                         if new_pw.is_empty() {
                             error.set(Some("new_password_required"));
                             return;
@@ -267,7 +261,7 @@ pub fn ForcePasswordChange() -> impl IntoView {
                             return;
                         }
                         let payload = UpdateAccount {
-                            current_password: cur,
+                            current_password: String::new(),
                             username: auth.username(),
                             new_password: Some(new_pw),
                         };
@@ -292,7 +286,6 @@ pub fn ForcePasswordChange() -> impl IntoView {
                             };
                             busy.set(false);
                             if resp.ok() {
-                                current_password.set(String::new());
                                 new_password.set(String::new());
                                 confirm_password.set(String::new());
                                 auth.password_changed();
@@ -306,19 +299,6 @@ pub fn ForcePasswordChange() -> impl IntoView {
                         });
                     }
                 >
-                    <div class="form-group">
-                        <label class="form-label">{move || i18n.t("current_password")}</label>
-                        <input
-                            type="password"
-                            class="form-input"
-                            placeholder=move || i18n.t("current_password_placeholder")
-                            prop:value=move || current_password.get()
-                            on:input=move |ev| {
-                                current_password.set(event_target_value(&ev));
-                                error.set(None);
-                            }
-                        />
-                    </div>
                     <div class="form-group">
                         <label class="form-label">{move || i18n.t("new_password")}</label>
                         <input
