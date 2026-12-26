@@ -27,3 +27,9 @@ rustls = "0.23"
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
 tower = "0.5"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
