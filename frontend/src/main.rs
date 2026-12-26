@@ -6,6 +6,7 @@ mod services;
 mod settings;
 mod sidebar;
 mod status;
+mod tunnels;
 
 use auth::{Auth, ForcePasswordChange, LoginPage};
 use certs::CertsPage;
@@ -15,6 +16,7 @@ use services::ServicesPage;
 use settings::SettingsPage;
 use sidebar::Sidebar;
 use status::StatusPage;
+use tunnels::TunnelsPage;
 
 #[component]
 fn App() -> impl IntoView {
@@ -46,6 +48,7 @@ fn App() -> impl IntoView {
                             {move || match page.get() {
                                 "status" => view! { <StatusPage /> }.into_any(),
                                 "services" => view! { <ServicesPage /> }.into_any(),
+                                "tunnels" => view! { <TunnelsPage /> }.into_any(),
                                 "certs" => view! { <CertsPage /> }.into_any(),
                                 "settings" => view! { <SettingsPage /> }.into_any(),
                                 _ => view! {}.into_any(),

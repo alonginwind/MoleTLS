@@ -237,6 +237,26 @@ body {
     color: #1890ff;
 }
 
+.proxy-badge.running {
+    background: #f6ffed;
+    color: #52c41a;
+}
+
+.proxy-badge.error {
+    background: #fff2f0;
+    color: #ff4d4f;
+}
+
+.tunnel-error {
+    color: #ff4d4f;
+    font-size: 12px;
+    margin-right: 8px;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .form-group {
     display: flex;
     flex-direction: column;

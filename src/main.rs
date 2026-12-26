@@ -6,6 +6,7 @@ mod listeners;
 mod proxy;
 mod services;
 mod status;
+mod stun;
 mod tls;
 
 use axum::{
@@ -26,6 +27,7 @@ async fn main() {
 
     let state = AppState::new();
     state.listeners.restore(&state).await;
+    state.stun.restore();
 
     let renewal_state = state.clone();
     tokio::spawn(async move { acme::renewal_loop(renewal_state).await });
@@ -39,6 +41,8 @@ async fn main() {
         .route("/api/status", get(status::status))
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
+        .route("/api/tunnels", get(stun::list_tunnels).post(stun::add_tunnel))
+        .route("/api/tunnels/:name", delete(stun::delete_tunnel))
         .route("/api/account", get(auth::get_account).post(auth::update_account))
         .route("/api/certs", get(acme::get_certs))
         .route("/api/certs/settings", post(acme::update_settings))

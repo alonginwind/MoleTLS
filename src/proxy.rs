@@ -9,6 +9,7 @@ use axum::{
 use crate::acme::AcmeState;
 use crate::auth::{Account, AuthState};
 use crate::listeners::Listeners;
+use crate::stun::StunState;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,6 +39,7 @@ pub struct AppState {
     pub account: Arc<RwLock<Account>>,
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
+    pub stun: Arc<StunState>,
 }
 
 /// Loads the persisted proxy entries; a missing file means no entries yet.
@@ -78,6 +80,7 @@ impl AppState {
             account: Arc::new(RwLock::new(Account::load_or_init())),
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
+            stun: Arc::new(StunState::new()),
         }
     }
 }

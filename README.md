@@ -14,6 +14,7 @@
 - Security headers on admin responses (CSP, nosniff, frame denial, HSTS over TLS)
 - ACME (RFC 8555) certificate automation with configurable directory + EAB and Cloudflare DNS-01 validation
 - Per-proxy listen port; entries with TLS enabled terminate HTTPS using the domain's SNI certificate
+- STUN TCP NAT traversal (IPv4, NAT1 / full-cone NAT) with automatic mapping refresh and reconnect
 - Header passthrough with Host override
 - Query string preservation
 - Connection pooling (reuse HTTP client)
@@ -47,6 +48,41 @@ longer stored in browser storage. Logging out, changing credentials, or restarti
 invalidates sessions. Five consecutive failed login/Basic attempts within 15 minutes trigger
 temporary rate limiting (`429 too_many_attempts`). HTTP Basic remains available for curl/API
 clients over TLS.
+
+### STUN NAT traversal
+
+Open the 内网穿透 (NAT Traversal) page to add a STUN tunnel rule. Each rule has a
+**channel listen port** and a **forward to target** switch:
+
+- **Enabled (default)**: the rule listens on the channel port and forwards every accepted TCP
+  connection to the target `host:port` (usually this host's TLS reverse proxy port such as
+  `127.0.0.1:8448`).
+- **Disabled (mapping only)**: no local listener or forwarding is started; the rule only keeps
+  the STUN mapping alive and reports the mapped public `IP:port`, e.g. when a router port
+  forward already points directly at the reverse proxy port (which avoids the extra
+  userspace forwarding hop).
+
+In the background the rule keeps a TCP keep-alive connection from the channel port to establish
+and refresh a full-cone NAT mapping, queries a TCP STUN server (RFC 5389 Binding request) for
+the public mapped `IP:port`, re-checks the mapping periodically, and shows it in the UI.
+
+Requirements:
+
+- The WAN must be NAT1 / full-cone NAT; symmetric NAT (NAT4) will not work. If you can configure
+  router port forwarding, forwarding directly to the reverse proxy port is faster and does not
+  depend on the NAT type.
+- With forwarding enabled, the NAT mapping itself normally delivers inbound traffic to the
+  channel port on NAT1; otherwise forward the same channel port to this host (or run MoleTLS
+  on the router). UPnP/NAT-PMP is not implemented yet.
+- STUN and keep-alive servers must be reachable over TCP. Leaving the fields blank uses a
+  built-in TCP STUN server list and `www.baidu.com:80` as keep-alive; enter a custom
+  `host:port` if your network blocks them (for example `turn.cloud-rtc.com:80`).
+- The mapped public port can change when the WAN reconnects; access uses
+  `public_ip:public_port` (or your own redirect/DDNS setup pointing at that address).
+
+Rules are persisted to `tunnels.json` (0600) and restored on startup. Access to the exposed
+target is not authenticated by MoleTLS itself; expose your TLS reverse proxy port (not the
+plaintext admin port) and keep authentication in the target service.
 
 ### ACME certificates
 
@@ -206,6 +242,7 @@ MoleTLS/
 │   ├── acme.rs         # ACME client (RFC 8555) + issuance flow
 │   ├── tls.rs          # SNI certificate resolver for HTTPS listeners
 │   ├── listeners.rs    # Dynamic per-port HTTP/TLS proxy listeners
+│   ├── stun.rs         # STUN TCP NAT traversal rules + runtime
 │   ├── dns.rs          # DNS-01 provider abstraction + TXT propagation check
 │   ├── dns/
 │   │   └── cloudflare.rs # Cloudflare DNS provider
@@ -222,6 +259,7 @@ MoleTLS/
 │       ├── main.rs     # App entry, routing, sidebar
 │       ├── auth.rs     # Login page + admin session
 │       ├── services.rs # Proxy config management page
+│       ├── tunnels.rs  # STUN NAT traversal page
 │       ├── certs.rs    # ACME certificate management page
 │       ├── settings.rs # Settings page
 │       ├── status.rs   # Status page
@@ -237,7 +275,8 @@ MoleTLS/
 ```
 
 Runtime files (working directory): `account.json` for the admin account, `proxies.json` for
-reverse proxy entries and `certs/` for ACME config, account key and issued certificates.
+reverse proxy entries, `tunnels.json` for STUN tunnel rules and `certs/` for ACME config,
+account key and issued certificates.
 
 ## Architecture
 
@@ -252,6 +291,9 @@ Single Binary (mole-tls)
 │   ├── GET    /api/services     → List proxy configs
 │   ├── POST   /api/services     → Add proxy config
 │   ├── DELETE /api/services/:name → Delete proxy config
+│   ├── GET    /api/tunnels      → List STUN tunnel rules + mapping status
+│   ├── POST   /api/tunnels      → Add STUN tunnel rule
+│   ├── DELETE /api/tunnels/:name → Delete STUN tunnel rule
 │   ├── GET    /api/account      → Current account name
 │   ├── POST   /api/account      → Update username/password
 │   ├── GET    /api/certs        → ACME settings + certificate domain status
@@ -283,7 +325,7 @@ This project is built incrementally to learn Rust:
 8. [x] Multiple routing rules (domain-based virtual hosting)
 9. [x] TLS/SSL support
 10. [x] Authentication (admin login for management API)
-11. [ ] Tunnel (NAT traversal)
+11. [x] Tunnel (STUN TCP NAT traversal, NAT1)
 12. [x] ACME certificate automation (Cloudflare DNS-01)
 
 ## License
