@@ -31,6 +31,18 @@ struct ServiceSettings {
     default_target: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct ConnectionLog {
+    time: String,
+    client_ip: String,
+    method: String,
+    host: String,
+    path: String,
+    status: u16,
+    duration_ms: u64,
+    note: String,
+}
+
 #[derive(Deserialize)]
 struct ApiError {
     error: String,
@@ -126,6 +138,12 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_target = RwSignal::new(String::new());
     let rule_error = RwSignal::new(None::<&'static str>);
 
+    // Per-rule connection logs (hover preview + modal).
+    let log_open = RwSignal::new(None::<(String, String)>);
+    let log_preview = RwSignal::new(None::<(String, String)>);
+    let log_entries = RwSignal::new(Vec::<ConnectionLog>::new());
+    let log_error = RwSignal::new(None::<&'static str>);
+
     Effect::new(move |_| reload(services));
 
     let add_service = move |_| {
@@ -197,6 +215,13 @@ pub fn ServicesPage() -> impl IntoView {
                     }
                     if rule_service.get().as_deref() == Some(service_name.as_str()) {
                         rule_service.set(None);
+                    }
+                    if log_open.get().as_ref().map(|(s, _)| s.as_str())
+                        == Some(service_name.as_str())
+                    {
+                        log_open.set(None);
+                        log_entries.set(Vec::new());
+                        log_error.set(None);
                     }
                     reload(services);
                 }
@@ -327,7 +352,100 @@ pub fn ServicesPage() -> impl IntoView {
             .await
             {
                 if resp.ok() {
+                    if log_open.get().as_ref()
+                        == Some(&(service_name.clone(), rule_name_value.clone()))
+                    {
+                        log_open.set(None);
+                        log_entries.set(Vec::new());
+                        log_error.set(None);
+                    }
                     reload(services);
+                }
+            }
+        });
+    };
+
+    let load_logs = move |service_name: String, rule_name: String| {
+        log_entries.set(Vec::new());
+        log_error.set(None);
+        let target = (service_name.clone(), rule_name.clone());
+        spawn_local(async move {
+            let url = if rule_name.is_empty() {
+                format!("/api/services/{}/logs", service_name)
+            } else {
+                format!("/api/services/{}/rules/{}/logs", service_name, rule_name)
+            };
+            let is_current = || {
+                log_open.get().as_ref() == Some(&target) || log_preview.get().as_ref() == Some(&target)
+            };
+            match Request::get(&url).send().await {
+                Ok(resp) if resp.ok() => match resp.json::<Vec<ConnectionLog>>().await {
+                    Ok(list) => {
+                        if is_current() {
+                            log_entries.set(list);
+                        }
+                    }
+                    Err(_) => {
+                        if is_current() {
+                            log_error.set(Some("logs_load_failed"));
+                        }
+                    }
+                },
+                Ok(resp) => {
+                    if is_current() {
+                        let key = match resp.json::<ApiError>().await {
+                            Ok(err) => error_key(&err.error),
+                            Err(_) => "logs_load_failed",
+                        };
+                        log_error.set(Some(key));
+                    }
+                }
+                Err(_) => {
+                    if is_current() {
+                        log_error.set(Some("logs_load_failed"));
+                    }
+                }
+            }
+        });
+    };
+
+    let toggle_logs = move |service_name: String, rule_name: String| {
+        log_preview.set(None);
+        log_open.set(Some((service_name.clone(), rule_name.clone())));
+        load_logs(service_name, rule_name);
+    };
+
+    let close_logs = move |_| {
+        log_open.set(None);
+        log_entries.set(Vec::new());
+        log_error.set(None);
+    };
+
+    let show_log_preview = move |service_name: String, rule_name: String| {
+        if log_open.get().is_some() {
+            return;
+        }
+        log_preview.set(Some((service_name.clone(), rule_name.clone())));
+        load_logs(service_name, rule_name);
+    };
+
+    let hide_log_preview = move |service_name: String, rule_name: String| {
+        if log_preview.get().as_ref() == Some(&(service_name, rule_name)) {
+            log_preview.set(None);
+        }
+    };
+
+    let clear_logs = move |service_name: String, rule_name: String| {
+        spawn_local(async move {
+            let url = if rule_name.is_empty() {
+                format!("/api/services/{}/logs", service_name)
+            } else {
+                format!("/api/services/{}/rules/{}/logs", service_name, rule_name)
+            };
+            if let Ok(resp) = Request::delete(&url).send().await {
+                if resp.ok() {
+                    log_entries.set(Vec::new());
+                    log_error.set(None);
                 }
             }
         });
@@ -446,6 +564,17 @@ pub fn ServicesPage() -> impl IntoView {
                                     let add_rule_handler = move |_| start_add_rule(add_rule_name.clone());
                                     let del_group_name = p.name.clone();
                                     let delete_group_handler = move |_| delete_service(del_group_name.clone());
+                                    let default_log_name = p.name.clone();
+                                    let toggle_default_logs_handler = move |_| toggle_logs(default_log_name.clone(), String::new());
+                                    let default_preview_enter_service = p.name.clone();
+                                    let default_preview_enter = move |_| show_log_preview(default_preview_enter_service.clone(), String::new());
+                                    let default_preview_leave_service = p.name.clone();
+                                    let default_preview_leave = move |_| hide_log_preview(default_preview_leave_service.clone(), String::new());
+                                    let default_preview_check_service = p.name.clone();
+                                    let default_preview_check = move || {
+                                        log_preview.get().as_ref()
+                                            == Some(&(default_preview_check_service.clone(), String::new()))
+                                    };
                                     let is_editing = editing.get().as_deref() == Some(p.name.as_str());
                                     let rule_open = rule_service.get().as_deref() == Some(p.name.as_str());
                                     let badge_class = if p.tls { "proxy-badge tls" } else { "proxy-badge" };
@@ -476,6 +605,59 @@ pub fn ServicesPage() -> impl IntoView {
                                                 }}
                                                 <span class="service-group-meta">{format!("{}: {}", i18n.t("default_action_label"), default_text)}</span>
                                                 <div class="service-header-actions">
+                                                    <div class="log-btn-wrap" on:mouseenter=default_preview_enter on:mouseleave=default_preview_leave>
+                                                        <button class="btn-secondary" on:click=toggle_default_logs_handler>
+                                                            {move || i18n.t("default_logs_btn")}
+                                                        </button>
+                                                        {move || if default_preview_check() {
+                                                            view! {
+                                                                <div class="log-preview">
+                                                                    <div class="log-preview-title">{move || i18n.t("logs_title")}</div>
+                                                                    {move || match log_error.get() {
+                                                                        Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                                                        None => view! {}.into_any(),
+                                                                    }}
+                                                                    {move || {
+                                                                        let entries = log_entries.get();
+                                                                        if entries.is_empty() {
+                                                                            view! { <div class="rule-empty">{move || i18n.t("no_logs")}</div> }.into_any()
+                                                                        } else {
+                                                                            view! {
+                                                                                <div class="log-list log-preview-list">
+                                                                                    {entries.into_iter().take(5).map(|l| {
+                                                                                        let path_text = if l.note.is_empty() {
+                                                                                            format!("{} {}", l.host, l.path)
+                                                                                        } else if l.host.is_empty() {
+                                                                                            l.note.clone()
+                                                                                        } else {
+                                                                                            format!("{} {}", l.host, l.note)
+                                                                                        };
+                                                                                        let status_text = if l.status == 0 {
+                                                                                            "-".to_string()
+                                                                                        } else {
+                                                                                            l.status.to_string()
+                                                                                        };
+                                                                                        view! {
+                                                                                            <div class="log-row">
+                                                                                                <span class="log-time">{l.time}</span>
+                                                                                                <span class="log-ip">{l.client_ip}</span>
+                                                                                                <span class="log-method">{l.method}</span>
+                                                                                                <span class="log-path">{path_text}</span>
+                                                                                                <span class="log-status">{status_text}</span>
+                                                                                            </div>
+                                                                                        }
+                                                                                    }).collect::<Vec<_>>()}
+                                                                                </div>
+                                                                            }.into_any()
+                                                                        }
+                                                                    }}
+                                                                    <div class="log-preview-hint">{move || i18n.t("logs_preview_hint")}</div>
+                                                                </div>
+                                                            }.into_any()
+                                                        } else {
+                                                            view! {}.into_any()
+                                                        }}
+                                                    </div>
                                                     <button class="btn-secondary" on:click=edit_handler>
                                                         {move || i18n.t("edit_btn")}
                                                     </button>
@@ -581,13 +763,83 @@ pub fn ServicesPage() -> impl IntoView {
                                                                 let service_name = group_name.clone();
                                                                 let del_rule_name = r.name.clone();
                                                                 let delete_rule_handler = move |_| delete_rule(service_name.clone(), del_rule_name.clone());
+                                                                let log_service = group_name.clone();
+                                                                let log_rule = r.name.clone();
+                                                                let toggle_log_handler = move |_| toggle_logs(log_service.clone(), log_rule.clone());
+                                                                let preview_enter_service = group_name.clone();
+                                                                let preview_enter_rule = r.name.clone();
+                                                                let preview_enter_handler = move |_| show_log_preview(preview_enter_service.clone(), preview_enter_rule.clone());
+                                                                let preview_leave_service = group_name.clone();
+                                                                let preview_leave_rule = r.name.clone();
+                                                                let preview_leave_handler = move |_| hide_log_preview(preview_leave_service.clone(), preview_leave_rule.clone());
+                                                                let preview_check_service = group_name.clone();
+                                                                let preview_check_rule = r.name.clone();
+                                                                let log_preview_check = move || {
+                                                                    log_preview.get().as_ref()
+                                                                        == Some(&(preview_check_service.clone(), preview_check_rule.clone()))
+                                                                };
                                                                 let domain = rule_domain(&group_suffix, &r.host);
                                                                 view! {
-                                                                    <div class="rule-item">
-                                                                        <span class="rule-name">{r.name.clone()}</span>
-                                                                        <span class="proxy-route">{domain}</span>
-                                                                        <span class="proxy-target">"→ "{r.target_url.clone()}</span>
-                                                                        <button class="btn-delete" on:click=delete_rule_handler>"✕"</button>
+                                                                    <div class="rule-entry">
+                                                                        <div class="rule-item">
+                                                                            <span class="rule-name">{r.name.clone()}</span>
+                                                                            <span class="proxy-route">{domain}</span>
+                                                                            <span class="proxy-target">"→ "{r.target_url.clone()}</span>
+                                                                            <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
+                                                                                <button class="btn-secondary" on:click=toggle_log_handler>
+                                                                                    {move || i18n.t("logs_btn")}
+                                                                                </button>
+                                                                                {move || if log_preview_check() {
+                                                                                    view! {
+                                                                                        <div class="log-preview">
+                                                                                            <div class="log-preview-title">{move || i18n.t("logs_title")}</div>
+                                                                                            {move || match log_error.get() {
+                                                                                                Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                                                                                None => view! {}.into_any(),
+                                                                                            }}
+                                                                                            {move || {
+                                                                                                let entries = log_entries.get();
+                                                                                                if entries.is_empty() {
+                                                                                                    view! { <div class="rule-empty">{move || i18n.t("no_logs")}</div> }.into_any()
+                                                                                                } else {
+                                                                                                    view! {
+                                                                                                        <div class="log-list log-preview-list">
+                                                                                                            {entries.into_iter().take(5).map(|l| {
+                                                                                                                let path_text = if l.note.is_empty() {
+                                                                                                                    format!("{} {}", l.host, l.path)
+                                                                                                                } else if l.host.is_empty() {
+                                                                                                                    l.note.clone()
+                                                                                                                } else {
+                                                                                                                    format!("{} {}", l.host, l.note)
+                                                                                                                };
+                                                                                                                let status_text = if l.status == 0 {
+                                                                                                                    "-".to_string()
+                                                                                                                } else {
+                                                                                                                    l.status.to_string()
+                                                                                                                };
+                                                                                                                view! {
+                                                                                                                    <div class="log-row">
+                                                                                                                        <span class="log-time">{l.time}</span>
+                                                                                                                        <span class="log-ip">{l.client_ip}</span>
+                                                                                                                        <span class="log-method">{l.method}</span>
+                                                                                                                        <span class="log-path">{path_text}</span>
+                                                                                                                        <span class="log-status">{status_text}</span>
+                                                                                                                    </div>
+                                                                                                                }
+                                                                                                            }).collect::<Vec<_>>()}
+                                                                                                        </div>
+                                                                                                    }.into_any()
+                                                                                                }
+                                                                                            }}
+                                                                                            <div class="log-preview-hint">{move || i18n.t("logs_preview_hint")}</div>
+                                                                                        </div>
+                                                                                    }.into_any()
+                                                                                } else {
+                                                                                    view! {}.into_any()
+                                                                                }}
+                                                                            </div>
+                                                                            <button class="btn-delete" on:click=delete_rule_handler>"✕"</button>
+                                                                        </div>
                                                                     </div>
                                                                 }
                                                             }).collect::<Vec<_>>()}
@@ -657,6 +909,85 @@ pub fn ServicesPage() -> impl IntoView {
                     }
                 }}
             </div>
+
+            {move || {
+                let Some((service_name, rule_name)) = log_open.get() else {
+                    return view! {}.into_any();
+                };
+                let target_label = if rule_name.is_empty() {
+                    format!("{} · {}", service_name, i18n.t("default_logs_btn"))
+                } else {
+                    format!("{} · {}", service_name, rule_name)
+                };
+                let refresh_service = service_name.clone();
+                let refresh_rule = rule_name.clone();
+                let refresh_handler = move |_| load_logs(refresh_service.clone(), refresh_rule.clone());
+                let clear_service = service_name.clone();
+                let clear_rule = rule_name.clone();
+                let clear_handler = move |_| clear_logs(clear_service.clone(), clear_rule.clone());
+                view! {
+                    <div class="log-modal-overlay" on:click=close_logs.clone()>
+                        <div class="log-modal" on:click=|ev| ev.stop_propagation()>
+                            <div class="log-modal-header">
+                                <div class="log-modal-title">
+                                    <span>{move || i18n.t("logs_title")}</span>
+                                    <span class="log-modal-target">{target_label}</span>
+                                </div>
+                                <div class="rule-logs-actions">
+                                    <button class="btn-secondary" on:click=refresh_handler>
+                                        {move || i18n.t("refresh_btn")}
+                                    </button>
+                                    <button class="btn-secondary" on:click=clear_handler>
+                                        {move || i18n.t("clear_btn")}
+                                    </button>
+                                    <button class="btn-secondary" on:click=close_logs>
+                                        {move || i18n.t("close_btn")}
+                                    </button>
+                                </div>
+                            </div>
+                            {move || match log_error.get() {
+                                Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                None => view! {}.into_any(),
+                            }}
+                            {move || {
+                                let entries = log_entries.get();
+                                if entries.is_empty() {
+                                    view! { <div class="rule-empty">{move || i18n.t("no_logs")}</div> }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="log-list log-modal-list">
+                                            {entries.into_iter().map(|l| {
+                                                let path_text = if l.note.is_empty() {
+                                                    format!("{} {}", l.host, l.path)
+                                                } else if l.host.is_empty() {
+                                                    l.note.clone()
+                                                } else {
+                                                    format!("{} {}", l.host, l.note)
+                                                };
+                                                let status_text = if l.status == 0 {
+                                                    "-".to_string()
+                                                } else {
+                                                    l.status.to_string()
+                                                };
+                                                view! {
+                                                    <div class="log-row">
+                                                        <span class="log-time">{l.time}</span>
+                                                        <span class="log-ip">{l.client_ip}</span>
+                                                        <span class="log-method">{l.method}</span>
+                                                        <span class="log-path">{path_text}</span>
+                                                        <span class="log-status">{status_text}</span>
+                                                        <span class="log-duration">{format!("{}ms", l.duration_ms)}</span>
+                                                    </div>
+                                                }
+                                            }).collect::<Vec<_>>()}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }}
+                        </div>
+                    </div>
+                }.into_any()
+            }}
         </div>
     }
 }

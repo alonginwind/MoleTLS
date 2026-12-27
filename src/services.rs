@@ -1,5 +1,6 @@
 // Admin API handlers for managing grouped web services (/api/services).
 
+use crate::logs::DEFAULT_RULE_KEY;
 use crate::proxy::{rule_domain, save_proxies, AppState, ProxyGroup, ProxyRule};
 use crate::status::LISTEN_PORT;
 use axum::{
@@ -355,6 +356,7 @@ pub async fn delete_service(
         return api_error(StatusCode::NOT_FOUND, "service_not_found");
     };
     state.listeners.release(&state, port).await;
+    state.logs.remove_service(&name);
     tracing::info!("web service removed: {}", name);
     (StatusCode::NO_CONTENT).into_response()
 }
@@ -424,6 +426,69 @@ pub async fn delete_rule(
     }
     let result = updated[pos].clone();
     *proxies = updated;
+    state.logs.clear(&name, &rule_name);
     tracing::info!("rule removed: {} / {}", name, rule_name);
     (StatusCode::OK, Json(result)).into_response()
+}
+
+fn check_rule_exists(state: &AppState, name: &str, rule_name: &str) -> Result<(), &'static str> {
+    let proxies = state.proxies.read().unwrap();
+    let Some(group) = proxies.iter().find(|g| g.name == name) else {
+        return Err("service_not_found");
+    };
+    if !group.rules.iter().any(|r| r.name == rule_name) {
+        return Err("rule_not_found");
+    }
+    Ok(())
+}
+
+pub async fn list_rule_logs(
+    State(state): State<AppState>,
+    Path((name, rule_name)): Path<(String, String)>,
+) -> Response<Body> {
+    if let Err(code) = check_rule_exists(&state, &name, &rule_name) {
+        return api_error(StatusCode::NOT_FOUND, code);
+    }
+    Json(state.logs.list(&name, &rule_name)).into_response()
+}
+
+pub async fn clear_rule_logs(
+    State(state): State<AppState>,
+    Path((name, rule_name)): Path<(String, String)>,
+) -> Response<Body> {
+    if let Err(code) = check_rule_exists(&state, &name, &rule_name) {
+        return api_error(StatusCode::NOT_FOUND, code);
+    }
+    state.logs.clear(&name, &rule_name);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn service_exists(state: &AppState, name: &str) -> bool {
+    state
+        .proxies
+        .read()
+        .unwrap()
+        .iter()
+        .any(|g| g.name == name)
+}
+
+pub async fn list_default_logs(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Response<Body> {
+    if !service_exists(&state, &name) {
+        return api_error(StatusCode::NOT_FOUND, "service_not_found");
+    }
+    Json(state.logs.list(&name, DEFAULT_RULE_KEY)).into_response()
+}
+
+pub async fn clear_default_logs(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Response<Body> {
+    if !service_exists(&state, &name) {
+        return api_error(StatusCode::NOT_FOUND, "service_not_found");
+    }
+    state.logs.clear(&name, DEFAULT_RULE_KEY);
+    StatusCode::NO_CONTENT.into_response()
 }

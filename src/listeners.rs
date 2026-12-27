@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -43,8 +44,7 @@ impl Listeners {
         }
         let listener = TcpListener::bind(("0.0.0.0", port)).await?;
         let task = if tls {
-            let acceptor = TlsAcceptor::from(Arc::new(tls::server_config(state.clone(), port)));
-            tokio::spawn(serve_tls(listener, acceptor, state.clone(), port))
+            tokio::spawn(serve_tls(listener, state.clone(), port))
         } else {
             tokio::spawn(serve_http(listener, state.clone(), port))
         };
@@ -107,14 +107,36 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
-                let router = port_router(state.clone(), port, peer.ip());
+                proxy::record_connection_event(
+                    &state,
+                    port,
+                    peer.ip(),
+                    "TCP",
+                    "",
+                    "connection accepted".to_string(),
+                    0,
+                    0,
+                );
+                let state = state.clone();
                 tokio::spawn(async move {
+                    let started = Instant::now();
+                    let router = port_router(state.clone(), port, peer.ip());
                     let service = TowerToHyperService::new(router);
-                    if let Err(e) = ConnectionBuilder::new(TokioExecutor::new())
+                    let result = ConnectionBuilder::new(TokioExecutor::new())
                         .serve_connection_with_upgrades(TokioIo::new(stream), service)
-                        .await
-                    {
+                        .await;
+                    if let Err(e) = result {
                         tracing::debug!("proxy connection error on port {}: {}", port, e);
+                        proxy::record_connection_event(
+                            &state,
+                            port,
+                            peer.ip(),
+                            "HTTP",
+                            "",
+                            format!("connection error: {e}"),
+                            0,
+                            started.elapsed().as_millis() as u64,
+                        );
                     }
                 });
             }
@@ -123,26 +145,73 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
     }
 }
 
-async fn serve_tls(listener: TcpListener, acceptor: TlsAcceptor, state: AppState, port: u16) {
+async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
-                let acceptor = acceptor.clone();
-                let router = port_router(state.clone(), port, peer.ip());
+                proxy::record_connection_event(
+                    &state,
+                    port,
+                    peer.ip(),
+                    "TCP",
+                    "",
+                    "connection accepted".to_string(),
+                    0,
+                    0,
+                );
+                let state = state.clone();
                 tokio::spawn(async move {
+                    let started = Instant::now();
+                    let captured_sni = Arc::new(std::sync::Mutex::new(None::<String>));
+                    let acceptor = TlsAcceptor::from(Arc::new(tls::server_config(
+                        state.clone(),
+                        port,
+                        captured_sni.clone(),
+                    )));
                     let tls_stream = match acceptor.accept(stream).await {
                         Ok(stream) => stream,
                         Err(e) => {
                             tracing::debug!("TLS handshake failed from {}: {}", peer, e);
+                            let sni = captured_sni
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_default();
+                            proxy::record_connection_event(
+                                &state,
+                                port,
+                                peer.ip(),
+                                "TLS",
+                                &sni,
+                                format!("TLS handshake failed: {e}"),
+                                0,
+                                started.elapsed().as_millis() as u64,
+                            );
                             return;
                         }
                     };
+                    let router = port_router(state.clone(), port, peer.ip());
                     let service = TowerToHyperService::new(router);
-                    if let Err(e) = ConnectionBuilder::new(TokioExecutor::new())
+                    let result = ConnectionBuilder::new(TokioExecutor::new())
                         .serve_connection_with_upgrades(TokioIo::new(tls_stream), service)
-                        .await
-                    {
+                        .await;
+                    if let Err(e) = result {
                         tracing::debug!("HTTPS connection error from {}: {}", peer, e);
+                        let sni = captured_sni
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_default();
+                        proxy::record_connection_event(
+                            &state,
+                            port,
+                            peer.ip(),
+                            "HTTPS",
+                            &sni,
+                            format!("connection error: {e}"),
+                            0,
+                            started.elapsed().as_millis() as u64,
+                        );
                     }
                 });
             }

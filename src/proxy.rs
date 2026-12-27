@@ -9,6 +9,7 @@ use axum::{
 use crate::acme::AcmeState;
 use crate::auth::{Account, AuthState};
 use crate::listeners::Listeners;
+use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
 use crate::stun::StunState;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
     pub stun: Arc<StunState>,
+    pub logs: Arc<LogStore>,
     pub admin_bind: std::net::SocketAddr,
 }
 
@@ -211,6 +213,7 @@ impl AppState {
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
             stun: Arc::new(StunState::new()),
+            logs: Arc::new(LogStore::new()),
             admin_bind: crate::status::admin_bind_addr(),
         })
     }
@@ -369,7 +372,28 @@ pub async fn handle_on_port(
             port,
             group.default_action
         );
-        return default_response(&group, &req_host, port);
+        let started = std::time::Instant::now();
+        let query = req
+            .uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let response = default_response(&group, &req_host, port);
+        state.logs.record(
+            &group.name,
+            DEFAULT_RULE_KEY,
+            ConnectionLog {
+                time: logs::format_time_utc(logs::now_millis()),
+                client_ip: peer.to_string(),
+                method: method.to_string(),
+                host: req_host,
+                path: format!("{raw_path}{query}"),
+                status: response.status().as_u16(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                note: String::new(),
+            },
+        );
+        return response;
     };
 
     tracing::info!(
@@ -379,7 +403,67 @@ pub async fn handle_on_port(
         req_host,
         rule.target_url
     );
-    proxy_to(req, &rule.target_url, group.tls, peer)
+    let started = std::time::Instant::now();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let response = proxy_to(req, &rule.target_url, group.tls, peer)
         .await
-        .into_response()
+        .into_response();
+    state.logs.record(
+        &group.name,
+        &rule.name,
+        ConnectionLog {
+            time: logs::format_time_utc(logs::now_millis()),
+            client_ip: peer.to_string(),
+            method: method.to_string(),
+            host: req_host,
+            path: format!("{raw_path}{query}"),
+            status: response.status().as_u16(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            note: String::new(),
+        },
+    );
+    response
+}
+
+/// Records a listener-level connection event (no HTTP request was produced, or
+/// TLS failed) on the service owning `port`, attributed to the matching rule
+/// when `host` (SNI) matches one, otherwise to the service's default logs.
+pub fn record_connection_event(
+    state: &AppState,
+    port: u16,
+    peer: IpAddr,
+    method: &str,
+    host: &str,
+    note: String,
+    status: u16,
+    duration_ms: u64,
+) {
+    let groups = state.proxies.read().unwrap().clone();
+    let Some(group) = groups.iter().find(|g| g.port == port) else {
+        return;
+    };
+    let rule_key = if host.is_empty() {
+        None
+    } else {
+        find_rule(group, host).map(|r| r.name.clone())
+    };
+    let key = rule_key.as_deref().unwrap_or(DEFAULT_RULE_KEY);
+    state.logs.record(
+        &group.name,
+        key,
+        ConnectionLog {
+            time: logs::format_time_utc(logs::now_millis()),
+            client_ip: peer.to_string(),
+            method: method.to_string(),
+            host: host.to_string(),
+            path: String::new(),
+            status,
+            duration_ms,
+            note,
+        },
+    );
 }

@@ -8,6 +8,7 @@
 - Web services persisted to `proxies.json` and listeners restored on startup (legacy flat entries are auto-migrated)
 - Domain-based virtual hosting (match by Host header; exact domains win over single-label wildcard sub-rules)
 - CRUD API for web services and sub-rules (`/api/services`, `/api/services/:name/settings`, `/api/services/:name/rules`)
+- Per-rule in-memory connection logs (last 100 requests with time, client IP, method, host/path, status and duration), including unmatched requests that hit the service's default action and listener-level events (every accepted TCP connection is logged immediately, plus TLS handshake failures and HTTP/HTTPS connection errors), viewable and clearable from the UI
 - Admin login required for every management operation (HttpOnly session cookie; HTTP Basic also accepted for API clients)
 - Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
 - ACME secrets stay server-side (`certs/config.json`, 0600) and are never echoed back by GET
@@ -356,6 +357,7 @@ MoleTLS/
 │   ├── dns/
 │   │   └── cloudflare.rs # Cloudflare DNS provider
 │   ├── proxy.rs        # AppState + proxy config + per-port forwarding
+│   ├── logs.rs         # Per-rule in-memory connection logs
 │   ├── services.rs     # /api/services handlers
 │   ├── status.rs       # /api/status handler
 │   └── assets.rs       # Embedded frontend serving
@@ -403,6 +405,10 @@ Single Binary (mole-tls)
 │   ├── DELETE /api/services/:name → Delete web service
 │   ├── POST   /api/services/:name/rules → Add sub-rule
 │   ├── DELETE /api/services/:name/rules/:rule_name → Delete sub-rule
+│   ├── GET    /api/services/:name/rules/:rule_name/logs → List rule connection logs (newest first)
+│   ├── DELETE /api/services/:name/rules/:rule_name/logs → Clear rule connection logs
+│   ├── GET    /api/services/:name/logs → List default-action connection logs
+│   ├── DELETE /api/services/:name/logs → Clear default-action connection logs
 │   ├── GET    /api/tunnels      → List STUN tunnel rules + mapping status
 │   ├── POST   /api/tunnels      → Add STUN tunnel rule
 │   ├── DELETE /api/tunnels/:name → Delete STUN tunnel rule

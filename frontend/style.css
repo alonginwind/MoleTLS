@@ -414,7 +414,7 @@ body {
     border-radius: 6px;
     background: #f9f9f9;
     margin-bottom: 12px;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .service-group-header {
@@ -505,6 +505,189 @@ body {
 
 .rule-form .form-error.full-row {
     flex-basis: 100%;
+}
+
+.rule-entry {
+    border: 1px solid #e8e8e8;
+    border-radius: 4px;
+    background: white;
+    overflow: visible;
+}
+
+.rule-entry .rule-item {
+    border: none;
+    border-radius: 0;
+}
+
+.log-btn-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.log-preview {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 50;
+    width: 520px;
+    max-width: 80vw;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    padding: 8px 10px;
+    pointer-events: none;
+    text-align: left;
+}
+
+.log-preview-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: #555;
+    margin-bottom: 4px;
+}
+
+.log-preview-list {
+    max-height: 140px;
+    overflow: hidden;
+}
+
+.log-preview-list .log-row {
+    font-size: 11px;
+    gap: 8px;
+}
+
+.log-preview-hint {
+    margin-top: 4px;
+    font-size: 11px;
+    color: #999;
+    text-align: right;
+}
+
+.log-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 20px;
+}
+
+.log-modal {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+    width: 88vw;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 16px;
+    box-sizing: border-box;
+}
+
+.log-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.log-modal-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #333;
+}
+
+.log-modal-target {
+    font-size: 12px;
+    color: #888;
+    font-weight: 400;
+}
+
+.log-modal-list {
+    flex: 1;
+    max-height: none;
+    min-height: 120px;
+    overflow-y: auto;
+}
+
+.rule-logs {
+    border-top: 1px dashed #e0e0e0;
+    padding: 8px 12px 10px;
+    background: #fcfcfc;
+}
+
+.rule-logs-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.rule-logs-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: #555;
+}
+
+.rule-logs-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.log-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 260px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+
+.log-row {
+    display: flex;
+    gap: 10px;
+    padding: 2px 0;
+    color: #444;
+    white-space: nowrap;
+}
+
+.log-time {
+    color: #888;
+}
+
+.log-ip {
+    min-width: 110px;
+}
+
+.log-method {
+    min-width: 48px;
+    font-weight: 500;
+}
+
+.log-path {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.log-status {
+    min-width: 32px;
+    text-align: right;
+}
+
+.log-duration {
+    color: #888;
+    min-width: 52px;
+    text-align: right;
 }
 
 /* Certificates */

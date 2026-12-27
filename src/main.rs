@@ -3,6 +3,7 @@ mod assets;
 mod auth;
 mod dns;
 mod listeners;
+mod logs;
 mod proxy;
 mod services;
 mod status;
@@ -50,11 +51,19 @@ async fn main() {
         .route("/api/status", get(status::status))
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
+        .route(
+            "/api/services/:name/logs",
+            get(services::list_default_logs).delete(services::clear_default_logs),
+        )
         .route("/api/services/:name/settings", post(services::update_service))
         .route("/api/services/:name/rules", post(services::add_rule))
         .route(
             "/api/services/:name/rules/:rule_name",
             delete(services::delete_rule),
+        )
+        .route(
+            "/api/services/:name/rules/:rule_name/logs",
+            get(services::list_rule_logs).delete(services::clear_rule_logs),
         )
         .route("/api/tunnels", get(stun::list_tunnels).post(stun::add_tunnel))
         .route("/api/tunnels/:name", delete(stun::delete_tunnel))
