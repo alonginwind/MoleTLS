@@ -1,7 +1,7 @@
 // TLS certificate resolution for per-port HTTPS listeners.
 
 use crate::acme::{cert_dir_name, CERTS_DIR};
-use crate::proxy::{domain_matches, AppState};
+use crate::proxy::{domain_matches, rule_domain, AppState};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::CertificateDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -15,8 +15,9 @@ use std::sync::{Arc, LazyLock, RwLock};
 static CRYPTO_PROVIDER: LazyLock<Arc<CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
 
-// None entries cache missing/invalid certificates until `invalidate` clears them.
-static CERT_CACHE: LazyLock<RwLock<HashMap<String, Option<Arc<CertifiedKey>>>>> =
+// Only loaded certificates are cached (missing ones are re-checked so the cache
+// cannot grow without bound from arbitrary SNI values).
+static CERT_CACHE: LazyLock<RwLock<HashMap<String, Arc<CertifiedKey>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Drops the cached certificate for `domain` so the next handshake reloads it.
@@ -68,21 +69,23 @@ fn wildcard_parent(domain: &str) -> Option<String> {
 
 fn cached_or_load(domain: &str) -> Option<Arc<CertifiedKey>> {
     if let Some(cached) = CERT_CACHE.read().unwrap().get(domain) {
-        return cached.clone();
+        return Some(cached.clone());
     }
     let loaded = load_certified_key(domain);
-    if loaded.is_some() {
+    if let Some(cert) = &loaded {
         tracing::info!("TLS: loaded certificate for {}", domain);
+        CERT_CACHE
+            .write()
+            .unwrap()
+            .insert(domain.to_string(), cert.clone());
     }
-    CERT_CACHE
-        .write()
-        .unwrap()
-        .insert(domain.to_string(), loaded.clone());
     loaded
 }
 
-/// Serves `certs/<domain>/` (or a wildcard parent's certificate) only for
-/// domains that have a TLS proxy entry bound to `port`.
+/// Serves `certs/<domain>/` (or a wildcard parent's certificate) for the web
+/// service bound to `port`. SNI values that match no sub-rule follow the
+/// service's default action: `close` rejects the handshake; `redirect` still
+/// completes it (when a certificate exists) so the HTTP layer can answer 302.
 struct SniCertResolver {
     state: AppState,
     port: u16,
@@ -99,16 +102,44 @@ impl fmt::Debug for SniCertResolver {
 impl ResolvesServerCert for SniCertResolver {
     fn resolve(&self, client_hello: ClientHello) -> Option<Arc<CertifiedKey>> {
         let domain = client_hello.server_name()?.to_ascii_lowercase();
-        let has_proxy = self
-            .state
-            .proxies
-            .read()
-            .unwrap()
-            .iter()
-            .any(|c| c.port == self.port && c.tls && domain_matches(&c.domain, &domain));
-        if !has_proxy {
-            tracing::warn!("TLS: no TLS proxy for SNI {} on port {}", domain, self.port);
-            return None;
+        let decision = {
+            let proxies = self.state.proxies.read().unwrap();
+            proxies
+                .iter()
+                .find(|g| g.port == self.port && g.tls)
+                .map(|group| {
+                    let matched = group
+                        .rules
+                        .iter()
+                        .any(|r| domain_matches(&rule_domain(group, r), &domain));
+                    (matched, group.default_action != "redirect")
+                })
+        };
+        match decision {
+            None => {
+                tracing::warn!(
+                    "TLS: no TLS web service for SNI {} on port {}",
+                    domain,
+                    self.port
+                );
+                return None;
+            }
+            Some((false, true)) => {
+                tracing::warn!(
+                    "TLS: SNI {} matches no rule on port {}; default action is close, rejecting handshake",
+                    domain,
+                    self.port
+                );
+                return None;
+            }
+            Some((false, false)) => {
+                tracing::debug!(
+                    "TLS: SNI {} matches no rule on port {}; applying default action after handshake",
+                    domain,
+                    self.port
+                );
+            }
+            Some((true, _)) => {}
         }
         if let Some(cert) = cached_or_load(&domain) {
             return Some(cert);

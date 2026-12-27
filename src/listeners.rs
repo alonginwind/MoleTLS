@@ -1,4 +1,4 @@
-// Per-port listeners for reverse proxy entries.
+// Per-port listeners for web services.
 
 use crate::proxy::{self, AppState};
 use crate::status::LISTEN_PORT;
@@ -21,8 +21,8 @@ struct ListenerHandle {
     task: JoinHandle<()>,
 }
 
-/// Running listeners keyed by port. Entries sharing a port also share its
-/// protocol (all HTTP or all TLS) and are dispatched by Host / SNI.
+/// Running listeners keyed by port. Each web service owns its port and
+/// protocol (HTTP or TLS) and dispatches requests by Host / SNI.
 #[derive(Clone, Default)]
 pub struct Listeners {
     inner: Arc<Mutex<HashMap<u16, ListenerHandle>>>,
@@ -54,14 +54,14 @@ impl Listeners {
         Ok(())
     }
 
-    /// Starts listeners for all proxy entries loaded from disk at startup.
+    /// Starts listeners for all web services loaded from disk at startup.
     pub async fn restore(&self, state: &AppState) {
         let targets: Vec<(u16, bool)> = {
             let proxies = state.proxies.read().unwrap();
             let mut targets = Vec::new();
             for p in proxies.iter() {
                 if p.port == 0 || p.port == LISTEN_PORT {
-                    tracing::warn!("skipping persisted proxy {} with reserved port {}", p.name, p.port);
+                    tracing::warn!("skipping persisted web service {} with reserved port {}", p.name, p.port);
                     continue;
                 }
                 let target = (p.port, p.tls);
@@ -78,16 +78,21 @@ impl Listeners {
         }
     }
 
-    /// Stops the listener for `port` once no proxy entry uses it anymore.
-    pub async fn release(&self, state: &AppState, port: u16) {
+    /// Stops the listener for `port` immediately.
+    pub async fn stop(&self, port: u16) {
         let mut listeners = self.inner.lock().await;
-        if state.proxies.read().unwrap().iter().any(|p| p.port == port) {
-            return;
-        }
         if let Some(handle) = listeners.remove(&port) {
             handle.task.abort();
             tracing::info!("listener on port {} stopped", port);
         }
+    }
+
+    /// Stops the listener for `port` once no web service uses it anymore.
+    pub async fn release(&self, state: &AppState, port: u16) {
+        if state.proxies.read().unwrap().iter().any(|p| p.port == port) {
+            return;
+        }
+        self.stop(port).await;
     }
 }
 

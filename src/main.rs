@@ -50,6 +50,12 @@ async fn main() {
         .route("/api/status", get(status::status))
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
+        .route("/api/services/:name/settings", post(services::update_service))
+        .route("/api/services/:name/rules", post(services::add_rule))
+        .route(
+            "/api/services/:name/rules/:rule_name",
+            delete(services::delete_rule),
+        )
         .route("/api/tunnels", get(stun::list_tunnels).post(stun::add_tunnel))
         .route("/api/tunnels/:name", delete(stun::delete_tunnel))
         .route("/api/account", get(auth::get_account).post(auth::update_account))

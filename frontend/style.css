@@ -388,6 +388,125 @@ body {
     color: white;
 }
 
+.btn-secondary {
+    padding: 4px 12px;
+    background: white;
+    color: #1890ff;
+    border: 1px solid #1890ff;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.btn-secondary:hover {
+    background: #1890ff;
+    color: white;
+}
+
+.proxy-form .form-group.suffix,
+.proxy-form .form-group.action {
+    flex: 1;
+}
+
+.service-group {
+    border: 1px solid #e8e8e8;
+    border-radius: 6px;
+    background: #f9f9f9;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+
+.service-group-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px;
+    background: #f0f7ff;
+    border-bottom: 1px solid #e8e8e8;
+}
+
+.service-group-name {
+    font-weight: 600;
+    color: #333;
+}
+
+.service-group-meta {
+    color: #666;
+    font-size: 13px;
+}
+
+.service-header-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+}
+
+.service-group-body {
+    padding: 12px 16px;
+}
+
+.service-edit-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e8e8e8;
+    background: #fffbe6;
+}
+
+.service-edit-form .form-group.suffix,
+.service-edit-form .form-group.action {
+    flex: 1;
+}
+
+.service-edit-error {
+    flex-basis: 100%;
+}
+
+.rule-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.rule-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    background: white;
+    border: 1px solid #e8e8e8;
+    border-radius: 4px;
+}
+
+.rule-name {
+    font-weight: 500;
+    color: #333;
+    min-width: 100px;
+}
+
+.rule-empty {
+    color: #999;
+    font-size: 12px;
+}
+
+.rule-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed #e0e0e0;
+}
+
+.rule-form .form-error.full-row {
+    flex-basis: 100%;
+}
+
 /* Certificates */
 .cert-form {
     display: flex;

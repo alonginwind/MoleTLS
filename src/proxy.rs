@@ -1,9 +1,9 @@
-// Domain-based reverse proxy: shared config state and request forwarding.
+// Domain-based reverse proxy: grouped web services and request forwarding.
 
 use axum::{
     body::Body,
     extract::Request,
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use crate::acme::AcmeState;
@@ -23,18 +23,44 @@ const PROXIES_FILE: &str = "proxies.json";
 static HTTP_CLIENT: LazyLock<Client<hyper_util::client::legacy::connect::HttpConnector, Body>> =
     LazyLock::new(|| Client::builder(TokioExecutor::new()).build_http());
 
+/// One sub-rule under a web service, matching a host and forwarding to a backend.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ProxyConfig {
+pub struct ProxyRule {
     pub name: String,
-    pub domain: String,
+    // Subdomain prefix combined with the group's `domain_suffix`, or a full
+    // domain when the suffix is empty. `@` / empty mean the suffix itself.
+    pub host: String,
     pub target_url: String,
+}
+
+/// A web service groups sub-rules sharing one listener port, TLS switch and
+/// common domain suffix, plus a default action for unmatched hosts/SNI.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProxyGroup {
+    pub name: String,
     pub port: u16,
     pub tls: bool,
+    pub domain_suffix: String,
+    // "close" (404 + Connection: close) or "redirect" (302).
+    pub default_action: String,
+    // Redirect URL template when default_action == "redirect" ({host}/{port}).
+    pub default_target: String,
+    pub rules: Vec<ProxyRule>,
+}
+
+/// Legacy flat proxy entry format, migrated automatically on first load.
+#[derive(Deserialize)]
+struct LegacyProxyConfig {
+    name: String,
+    domain: String,
+    target_url: String,
+    port: u16,
+    tls: bool,
 }
 
 #[derive(Clone)]
 pub struct AppState {
-    pub proxies: Arc<RwLock<Vec<ProxyConfig>>>,
+    pub proxies: Arc<RwLock<Vec<ProxyGroup>>>,
     pub listeners: Listeners,
     pub account: Arc<RwLock<Account>>,
     pub auth: Arc<AuthState>,
@@ -43,15 +69,117 @@ pub struct AppState {
     pub admin_bind: std::net::SocketAddr,
 }
 
-/// Loads the persisted proxy entries; a missing file means no entries yet.
-fn load_proxies() -> Vec<ProxyConfig> {
-    match fs::read_to_string(PROXIES_FILE) {
-        Ok(raw) => match serde_json::from_str::<Vec<ProxyConfig>>(&raw) {
-            Ok(proxies) => proxies,
-            Err(e) => {
-                tracing::error!("failed to parse {PROXIES_FILE}: {e}; starting with no proxies");
-                Vec::new()
+/// Returns the effective domain for `rule` inside `group`: `{host}.{suffix}`,
+/// the suffix itself for empty/`@`, or the full host when the suffix is empty.
+/// A host that already ends with the suffix is used as-is.
+pub fn rule_domain(group: &ProxyGroup, rule: &ProxyRule) -> String {
+    let host = rule.host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let suffix = group
+        .domain_suffix
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if suffix.is_empty() {
+        return host;
+    }
+    if host.is_empty() || host == "@" {
+        return suffix;
+    }
+    if host == suffix || host.ends_with(&format!(".{suffix}")) {
+        return host;
+    }
+    format!("{host}.{suffix}")
+}
+
+fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
+    let mut groups: Vec<ProxyGroup> = Vec::new();
+    for entry in legacy {
+        let pos = match groups
+            .iter()
+            .position(|g| g.port == entry.port && g.tls == entry.tls)
+        {
+            Some(pos) => pos,
+            None => {
+                let base = format!("service-{}", entry.port);
+                let mut name = base.clone();
+                let mut n = 2;
+                while groups.iter().any(|g| g.name == name) {
+                    name = format!("{base}-{n}");
+                    n += 1;
+                }
+                groups.push(ProxyGroup {
+                    name,
+                    port: entry.port,
+                    tls: entry.tls,
+                    domain_suffix: String::new(),
+                    default_action: "close".to_string(),
+                    default_target: String::new(),
+                    rules: Vec::new(),
+                });
+                groups.len() - 1
             }
+        };
+        let group = &mut groups[pos];
+        let domain = entry.domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if group
+            .rules
+            .iter()
+            .any(|r| r.host.trim().trim_end_matches('.').eq_ignore_ascii_case(&domain))
+        {
+            tracing::warn!(
+                "skipping duplicate legacy proxy domain `{}` on port {}",
+                domain,
+                entry.port
+            );
+            continue;
+        }
+        let mut rule_name = entry.name.trim().to_string();
+        if rule_name.is_empty() {
+            rule_name = format!("rule-{}", group.rules.len() + 1);
+        }
+        let base = rule_name.clone();
+        let mut n = 2;
+        while group.rules.iter().any(|r| r.name == rule_name) {
+            rule_name = format!("{base}-{n}");
+            n += 1;
+        }
+        group.rules.push(ProxyRule {
+            name: rule_name,
+            host: domain,
+            target_url: entry.target_url,
+        });
+    }
+    groups
+}
+
+/// Loads the persisted web services; a missing file means none yet. Legacy
+/// flat entries are grouped by port and saved in the new format.
+fn load_proxies() -> Vec<ProxyGroup> {
+    match fs::read_to_string(PROXIES_FILE) {
+        Ok(raw) => match serde_json::from_str::<Vec<ProxyGroup>>(&raw) {
+            Ok(proxies) => proxies,
+            Err(e) => match serde_json::from_str::<Vec<LegacyProxyConfig>>(&raw) {
+                Ok(legacy) => {
+                    let legacy_count = legacy.len();
+                    let groups = migrate_legacy(legacy);
+                    if let Err(se) = save_proxies(&groups) {
+                        tracing::warn!("failed to persist migrated {PROXIES_FILE}: {se}");
+                    }
+                    tracing::info!(
+                        "migrated {} legacy proxy entries into {} web services",
+                        legacy_count,
+                        groups.len()
+                    );
+                    groups
+                }
+                Err(_) => {
+                    tracing::error!(
+                        "failed to parse {PROXIES_FILE}: {e}; starting with no proxies"
+                    );
+                    Vec::new()
+                }
+            },
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
@@ -62,7 +190,7 @@ fn load_proxies() -> Vec<ProxyConfig> {
 }
 
 /// Persists the proxy entries atomically.
-pub fn save_proxies(proxies: &[ProxyConfig]) -> std::io::Result<()> {
+pub fn save_proxies(proxies: &[ProxyGroup]) -> std::io::Result<()> {
     let tmp = format!("{PROXIES_FILE}.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(proxies).unwrap())?;
     #[cfg(unix)]
@@ -106,19 +234,20 @@ pub fn domain_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-fn find_proxy_by_domain<'a>(
-    configs: &'a [ProxyConfig],
-    host: &str,
-    port: u16,
-) -> Option<&'a ProxyConfig> {
-    // Exact domain entries take precedence over wildcard entries on the same port.
-    configs
+fn find_rule<'a>(group: &'a ProxyGroup, host: &str) -> Option<&'a ProxyRule> {
+    // Exact domains take precedence over wildcard rules in the same group.
+    group
+        .rules
         .iter()
-        .find(|c| c.port == port && !c.domain.starts_with("*.") && domain_matches(&c.domain, host))
+        .find(|r| {
+            let domain = rule_domain(group, r);
+            !domain.starts_with("*.") && domain_matches(&domain, host)
+        })
         .or_else(|| {
-            configs
+            group
+                .rules
                 .iter()
-                .find(|c| c.port == port && domain_matches(&c.domain, host))
+                .find(|r| domain_matches(&rule_domain(group, r), host))
         })
 }
 
@@ -134,12 +263,12 @@ pub fn host_header(req: &Request) -> String {
         .to_string()
 }
 
-async fn proxy_to(req: Request, config: &ProxyConfig, peer: IpAddr) -> impl IntoResponse {
+async fn proxy_to(req: Request, target_url: &str, tls: bool, peer: IpAddr) -> impl IntoResponse {
     let method = req.method().clone();
     let path = req.uri().path();
     let query = req.uri().query().unwrap_or("");
 
-    let target_base = config.target_url.trim_end_matches('/');
+    let target_base = target_url.trim_end_matches('/');
     let uri = if query.is_empty() {
         format!("{}{}", target_base, path)
     } else {
@@ -149,7 +278,7 @@ async fn proxy_to(req: Request, config: &ProxyConfig, peer: IpAddr) -> impl Into
     tracing::info!("{} {} -> {}", method, path, uri);
 
     let (parts, body) = req.into_parts();
-    let target_host = config.target_url.split("://").nth(1).unwrap_or(&config.target_url);
+    let target_host = target_url.split("://").nth(1).unwrap_or(target_url);
     let target_host = target_host.split('/').next().unwrap_or(target_host);
 
     let mut builder = hyper::Request::builder().method(method).uri(&uri);
@@ -160,10 +289,7 @@ async fn proxy_to(req: Request, config: &ProxyConfig, peer: IpAddr) -> impl Into
     }
     builder = builder.header("Host", target_host);
     // Tells the admin API whether the client connected to us over TLS.
-    builder = builder.header(
-        "X-Forwarded-Proto",
-        if config.tls { "https" } else { "http" },
-    );
+    builder = builder.header("X-Forwarded-Proto", if tls { "https" } else { "http" });
     // Overwrite any client-supplied X-Forwarded-For with the socket peer so the
     // admin API can rate limit by the real client IP.
     builder = builder.header("X-Forwarded-For", peer.to_string());
@@ -185,24 +311,34 @@ async fn proxy_to(req: Request, config: &ProxyConfig, peer: IpAddr) -> impl Into
     }
 }
 
-/// Forward the request to the proxy entry matching `req_host` on listener `port`.
-/// Returns `None` when no domain matches so the caller can fall through.
-pub async fn forward(
-    req: Request,
-    state: &AppState,
-    req_host: &str,
-    port: u16,
-    peer: IpAddr,
-) -> Option<Response<Body>> {
-    let configs = state.proxies.read().unwrap().clone();
-    let config = find_proxy_by_domain(&configs, req_host, port)?;
-
-    tracing::info!("{} {} -> {}", req_host, req.uri().path(), config.target_url);
-    Some(proxy_to(req, config, peer).await.into_response())
+fn default_response(group: &ProxyGroup, host: &str, port: u16) -> Response<Body> {
+    match group.default_action.as_str() {
+        "redirect" => {
+            let target = group
+                .default_target
+                .replace("{host}", host)
+                .replace("{port}", &port.to_string());
+            match HeaderValue::from_str(&target) {
+                Ok(location) => Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, location)
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response()),
+                Err(_) => StatusCode::BAD_REQUEST.into_response(),
+            }
+        }
+        // "close" (and legacy "404"): answer 404 and close the connection.
+        _ => {
+            let mut resp = StatusCode::NOT_FOUND.into_response();
+            resp.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            resp
+        }
+    }
 }
 
-/// Entry point for a per-port proxy listener: matches the Host header among
-/// proxy entries bound to `port`, otherwise logs and returns 404.
+/// Entry point for a web-service listener: matches the Host header among the
+/// group's sub-rules, otherwise applies the group's default action.
 pub async fn handle_on_port(
     req: Request,
     state: AppState,
@@ -212,17 +348,38 @@ pub async fn handle_on_port(
     let req_host = host_header(&req);
     let method = req.method().clone();
     let raw_path = req.uri().path().to_string();
+    let groups = state.proxies.read().unwrap().clone();
+    let Some(group) = groups.iter().find(|g| g.port == port).cloned() else {
+        tracing::warn!(
+            "no web service for port {}: {} {} (host: {})",
+            port,
+            method,
+            raw_path,
+            req_host
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    };
 
-    if let Some(resp) = forward(req, &state, &req_host, port, peer).await {
-        return resp;
-    }
+    let Some(rule) = find_rule(&group, &req_host).cloned() else {
+        tracing::warn!(
+            "no rule matched: {} {} (host: {}, port: {}, default: {})",
+            method,
+            raw_path,
+            req_host,
+            port,
+            group.default_action
+        );
+        return default_response(&group, &req_host, port);
+    };
 
-    tracing::warn!(
-        "no proxy matched: {} {} (host: {}, port: {})",
+    tracing::info!(
+        "{} {} (host: {}) -> {}",
         method,
         raw_path,
         req_host,
-        port
+        rule.target_url
     );
-    StatusCode::NOT_FOUND.into_response()
+    proxy_to(req, &rule.target_url, group.tls, peer)
+        .await
+        .into_response()
 }

@@ -4,16 +4,16 @@
 
 ## Features
 
-- Dynamic reverse proxy with configurable routing rules, listen ports and per-entry TLS
-- Proxy entries persisted to `proxies.json` and listeners restored on startup
-- Domain-based virtual hosting (match by Host header)
-- CRUD API for proxy configuration (`/api/services`)
+- Dynamic reverse proxy with grouped web services: one listen port, TLS switch, common domain suffix and default action per service, plus sub-rules forwarding to different backends
+- Web services persisted to `proxies.json` and listeners restored on startup (legacy flat entries are auto-migrated)
+- Domain-based virtual hosting (match by Host header; exact domains win over single-label wildcard sub-rules)
+- CRUD API for web services and sub-rules (`/api/services`, `/api/services/:name/settings`, `/api/services/:name/rules`)
 - Admin login required for every management operation (HttpOnly session cookie; HTTP Basic also accepted for API clients)
 - Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
 - ACME secrets stay server-side (`certs/config.json`, 0600) and are never echoed back by GET
 - Security headers on admin responses (CSP, nosniff, frame denial, HSTS over TLS)
 - ACME (RFC 8555) certificate automation with configurable directory + EAB and Cloudflare DNS-01 validation
-- Per-proxy listen port; entries with TLS enabled terminate HTTPS using the domain's SNI certificate
+- Per-service listen port; TLS-enabled services terminate HTTPS using the domain's SNI certificate and apply the default action to unmatched SNI
 - STUN TCP NAT traversal (IPv4, NAT1 / full-cone NAT) with automatic mapping refresh and reconnect
 - Header passthrough with Host override
 - Query string preservation
@@ -192,21 +192,37 @@ DNS-01 validation via Cloudflare requires:
 - Any RFC 8555 ACME server can be used by filling in its directory URL (e.g. FreeSSL
   `https://acme.freessl.cn/directory` with its EAB key ID / HMAC key, or a self-hosted Pebble).
 
-### Proxy entries and TLS
+### Web services and TLS
 
-Each reverse proxy entry has a name, domain, target URL, listen port and TLS toggle. Entries are
-saved to `proxies.json` on add/delete and reloaded at startup, which re-binds their listeners.
-Adding an
-entry binds its listen port (port 7999 is reserved for the admin UI); deleting the last entry on
-a port stops that listener. Entries sharing a port share one listener and are dispatched by SNI
-(TLS) / Host header (HTTP); a port cannot mix TLS and plaintext entries. When TLS is enabled the
-certificate for the Host is loaded by SNI from `certs/<domain>/fullchain.pem` + `privkey.pem`
-(issue it from the Certificates page first) and cached in memory; renewal refreshes the cache.
-If no exact certificate exists, a matching single-label wildcard certificate (e.g.
-`*.example.com` for `a.example.com`) is used instead. A proxy entry's domain may itself be
-a single-label wildcard (e.g. `*.example.com`): it then matches any one-label subdomain for
-both Host dispatch and SNI certificate selection (exact-domain entries win over wildcard
-entries on the same port; the base domain itself does not match).
+A web service groups sub-rules that share one listener port, one TLS switch and an optional
+common domain suffix:
+
+- `name` (unique), `port` (unique, 1-65535; port 7999 is reserved for the admin UI), `tls`.
+- `domain_suffix` (optional): common suffix such as `test.cn`. A sub-rule's `host` is then
+  combined as `<host>.<suffix>`; `@` or empty means the suffix itself; a full domain that
+  already ends with the suffix is used as-is; when the suffix is empty, `host` is the full
+  domain. `host` may be a single-label wildcard such as `*.test.cn`.
+- `rules`: sub-rules with `name`, `host` and `target_url` (`http://` only), forwarded with the
+  original path and query string. Rule names and effective domains must be unique within a
+  service.
+- `default_action` for requests whose Host (or TLS SNI) matches no sub-rule: `close` (default:
+  HTTP 404 with `Connection: close`; for TLS the handshake is rejected), or `redirect`
+  (302 to `default_target`, which supports `{host}` and `{port}` placeholders).
+
+Services are saved to `proxies.json`; adding a service binds its port, and deleting it stops
+the listener. Changing a service's port or TLS switch rebinds the listener (and rolls back on
+failure). When TLS is enabled the certificate for the Host is loaded by SNI from
+`certs/<domain>/fullchain.pem` + `privkey.pem` (issue it from the Certificates page first) and
+cached in memory; renewal refreshes the cache. If no exact certificate exists, a matching
+single-label wildcard certificate (e.g. `*.example.com` for `a.example.com`) is used instead.
+When TLS SNI matches no sub-rule and the default action is `redirect`, MoleTLS still tries to
+complete the handshake with an existing certificate (exact or wildcard parent) so the HTTP layer
+can return 302; with `close` (or no usable certificate) the handshake is rejected.
+
+Existing flat `proxies.json` entries (one entry per domain) are migrated automatically on
+startup: entries are grouped by `(port, tls)`, the common suffix is left empty, each old
+`domain` becomes a sub-rule `host`, duplicate domains are skipped, the default action is
+`close`, and the new format is written back.
 
 ## Testing
 
@@ -233,22 +249,31 @@ curl -b cookies.txt -X POST http://localhost:7999/api/logout
 # Without credentials -> 401
 curl http://localhost:7999/api/status
 
-# List proxy configs
+# List web services
 curl -u admin:newsecret http://localhost:7999/api/services
 # []
 
-# Add a proxy rule (listens on port 8080, plain HTTP)
+# Add a web service (plain HTTP on port 8080 with common suffix test.cn, default close)
 curl -u admin:newsecret -X POST http://localhost:7999/api/services \
   -H 'Content-Type: application/json' \
-  -d '{"name":"test","domain":"test.local","target_url":"http://httpbin.org","port":8080,"tls":false}'
+  -d '{"name":"web","port":8080,"tls":false,"domain_suffix":"test.cn","default_action":"close","default_target":"","rules":[]}'
 
-# Add a TLS proxy rule (HTTPS on port 443 using the ACME cert for kk.test.cn)
-curl -u admin:newsecret -X POST http://localhost:7999/api/services \
+# Add sub-rules (web.test.cn -> 127.0.0.1:8001, api.test.cn -> 127.0.0.1:8002)
+curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/rules \
   -H 'Content-Type: application/json' \
-  -d '{"name":"https-test","domain":"kk.test.cn","target_url":"http://localhost:8080","port":443,"tls":true}'
+  -d '{"name":"web","host":"web","target_url":"http://127.0.0.1:8001"}'
+curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/rules \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"api","host":"api","target_url":"http://127.0.0.1:8002"}'
 
-# Delete a proxy rule
-curl -u admin:newsecret -X DELETE http://localhost:7999/api/services/test
+# Update service settings (port, TLS, suffix, default action)
+curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/settings \
+  -H 'Content-Type: application/json' \
+  -d '{"port":443,"tls":true,"domain_suffix":"test.cn","default_action":"redirect","default_target":"https://{host}:{port}"}'
+
+# Delete a sub-rule / delete a web service
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/services/web/rules/api
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/services/web
 
 # Show current account
 curl -u admin:newsecret http://localhost:7999/api/account
@@ -359,7 +384,7 @@ MoleTLS/
 ```
 
 Runtime files (working directory): `account.json` for the admin account, `proxies.json` for
-reverse proxy entries, `tunnels.json` for STUN tunnel rules and `certs/` for ACME config,
+web services and sub-rules, `tunnels.json` for STUN tunnel rules and `certs/` for ACME config,
 account key and issued certificates.
 
 ## Architecture
@@ -372,9 +397,12 @@ Single Binary (mole-tls)
 │   ├── POST   /api/logout       → Revoke session and clear cookie
 │   ├── GET    /api/session      → Check whether the session cookie is valid
 │   ├── GET    /api/status       → Server status
-│   ├── GET    /api/services     → List proxy configs
-│   ├── POST   /api/services     → Add proxy config
-│   ├── DELETE /api/services/:name → Delete proxy config
+│   ├── GET    /api/services     → List web services (grouped rules)
+│   ├── POST   /api/services     → Add web service
+│   ├── POST   /api/services/:name/settings → Update port/TLS/suffix/default action
+│   ├── DELETE /api/services/:name → Delete web service
+│   ├── POST   /api/services/:name/rules → Add sub-rule
+│   ├── DELETE /api/services/:name/rules/:rule_name → Delete sub-rule
 │   ├── GET    /api/tunnels      → List STUN tunnel rules + mapping status
 │   ├── POST   /api/tunnels      → Add STUN tunnel rule
 │   ├── DELETE /api/tunnels/:name → Delete STUN tunnel rule
@@ -391,8 +419,8 @@ Request Flow:
 localhost:7999/         → Serve index.html (embedded admin UI)
 localhost:7999/*.js,wasm → Serve assets (embedded)
 localhost:7999/api/*    → Admin API (401 without credentials)
-<domain>:<port>/*       → Listener for the port: Host (HTTP) or SNI (TLS) match → target_url
-* (no match)            → 404
+<domain>:<port>/*       → Listener for the port: Host/SNI match against sub-rules → target_url
+* (no match)            → Service default action (close: 404 + Connection: close; redirect: 302)
 ```
 
 ## Learning Goals
