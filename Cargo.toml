@@ -33,3 +33,8 @@ strip = true
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Keep the target_features custom section in the wasm so wasm-bindgen can
+# detect enabled features; Trunk runs wasm-opt on the output afterwards.
+[profile.release.package."mole-tls-frontend"]
+strip = false
