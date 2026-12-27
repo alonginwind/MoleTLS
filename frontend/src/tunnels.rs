@@ -31,6 +31,11 @@ struct AddTunnel {
     stun_server: String,
     keepalive_server: String,
     forward: bool,
+    webhook_url: String,
+    webhook_method: String,
+    webhook_headers: String,
+    webhook_body: String,
+    webhook_success: String,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +53,7 @@ fn error_key(code: &str) -> &'static str {
         "tunnel_invalid_target" => "tunnel_invalid_target",
         "tunnel_target_reserved" => "tunnel_target_reserved",
         "tunnel_invalid_server" => "tunnel_invalid_server",
+        "tunnel_invalid_webhook" => "tunnel_invalid_webhook",
         "port_bind_failed" => "port_bind_failed",
         "save_failed" => "save_failed",
         "tunnel_not_found" => "tunnel_not_found",
@@ -91,6 +97,12 @@ pub fn TunnelsPage() -> impl IntoView {
     let target_port = RwSignal::new(String::new());
     let stun_server = RwSignal::new(String::new());
     let keepalive_server = RwSignal::new(String::new());
+    let webhook_enabled = RwSignal::new(false);
+    let webhook_url = RwSignal::new(String::new());
+    let webhook_method = RwSignal::new("POST".to_string());
+    let webhook_headers = RwSignal::new(String::new());
+    let webhook_body = RwSignal::new(String::new());
+    let webhook_success = RwSignal::new(String::new());
     let forward = RwSignal::new(true);
     let form_error = RwSignal::new(None::<&'static str>);
 
@@ -133,6 +145,11 @@ pub fn TunnelsPage() -> impl IntoView {
             form_error.set(Some("tunnel_invalid_target"));
             return;
         }
+        let webhook_on = webhook_enabled.get();
+        if webhook_on && webhook_url.get().trim().is_empty() {
+            form_error.set(Some("tunnel_webhook_required"));
+            return;
+        }
         let payload = AddTunnel {
             name: tunnel_name,
             listen_port: parsed_port,
@@ -141,6 +158,31 @@ pub fn TunnelsPage() -> impl IntoView {
             stun_server: stun_server.get().trim().to_string(),
             keepalive_server: keepalive_server.get().trim().to_string(),
             forward: is_forward,
+            webhook_url: if webhook_on {
+                webhook_url.get().trim().to_string()
+            } else {
+                String::new()
+            },
+            webhook_method: if webhook_on {
+                webhook_method.get()
+            } else {
+                String::new()
+            },
+            webhook_headers: if webhook_on {
+                webhook_headers.get().trim().to_string()
+            } else {
+                String::new()
+            },
+            webhook_body: if webhook_on {
+                webhook_body.get().trim().to_string()
+            } else {
+                String::new()
+            },
+            webhook_success: if webhook_on {
+                webhook_success.get().trim().to_string()
+            } else {
+                String::new()
+            },
         };
         spawn_local(async move {
             let req = match Request::post("/api/tunnels").json(&payload) {
@@ -270,6 +312,82 @@ pub fn TunnelsPage() -> impl IntoView {
                             prop:value=move || keepalive_server.get()
                             on:input=move |ev| keepalive_server.set(event_target_value(&ev))
                         />
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-checkbox">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || webhook_enabled.get()
+                                    on:change=move |ev| webhook_enabled.set(event_target_checked(&ev))
+                                />
+                                <span>{move || i18n.t("tunnel_webhook_enable")}</span>
+                            </label>
+                        </div>
+                        {move || {
+                            if webhook_enabled.get() {
+                                view! {
+                                    <div class="webhook-fields">
+                                        <div class="form-group path webhook-url">
+                                            <label class="form-label">{move || i18n.t("tunnel_webhook")}</label>
+                                            <input
+                                                class="form-input"
+                                                placeholder=move || i18n.t("tunnel_webhook_placeholder")
+                                                prop:value=move || webhook_url.get()
+                                                on:input=move |ev| {
+                                                    webhook_url.set(event_target_value(&ev));
+                                                    form_error.set(None);
+                                                }
+                                            />
+                                        </div>
+                                        <div class="form-group port">
+                                            <label class="form-label">{move || i18n.t("tunnel_webhook_method")}</label>
+                                            <select
+                                                class="form-input"
+                                                prop:value=move || webhook_method.get()
+                                                on:change=move |ev| webhook_method.set(event_target_value(&ev))
+                                            >
+                                                <option value="POST">"POST"</option>
+                                                <option value="PUT">"PUT"</option>
+                                                <option value="PATCH">"PATCH"</option>
+                                                <option value="GET">"GET"</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group path webhook-headers">
+                                            <label class="form-label">{move || i18n.t("tunnel_webhook_headers")}</label>
+                                            <textarea
+                                                class="form-input"
+                                                rows="2"
+                                                placeholder=move || i18n.t("tunnel_webhook_headers_placeholder")
+                                                prop:value=move || webhook_headers.get()
+                                                on:input=move |ev| webhook_headers.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="form-group path full">
+                                            <label class="form-label">{move || i18n.t("tunnel_webhook_body")}</label>
+                                            <textarea
+                                                class="form-input"
+                                                rows="3"
+                                                placeholder=move || i18n.t("tunnel_webhook_body_placeholder")
+                                                prop:value=move || webhook_body.get()
+                                                on:input=move |ev| webhook_body.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="form-group path full">
+                                            <label class="form-label">{move || i18n.t("tunnel_webhook_success")}</label>
+                                            <input
+                                                class="form-input"
+                                                placeholder=move || i18n.t("tunnel_webhook_success_placeholder")
+                                                prop:value=move || webhook_success.get()
+                                                on:input=move |ev| webhook_success.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </div>
+                                }.into_any()
+                            } else {
+                                view! {}.into_any()
+                            }
+                        }}
                     </div>
                     <button class="btn-primary" on:click=add_tunnel>
                         {move || i18n.t("add_btn")}

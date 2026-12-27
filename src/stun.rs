@@ -50,6 +50,16 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STUN_TIMEOUT: Duration = Duration::from_secs(4);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const WEBHOOK_RETRY_INTERVAL: Duration = Duration::from_secs(15);
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+static WEBHOOK_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("mole-tls")
+        .timeout(WEBHOOK_TIMEOUT)
+        .build()
+        .expect("failed to build webhook HTTP client")
+});
 
 fn default_forward() -> bool {
     true
@@ -69,6 +79,18 @@ pub struct StunTunnel {
     /// public address; no local listener or forwarding is started.
     #[serde(default = "default_forward")]
     pub forward: bool,
+    /// Optional webhook URL notified with the public address on first success
+    /// and whenever the mapped address changes.
+    #[serde(default)]
+    pub webhook_url: String,
+    #[serde(default)]
+    pub webhook_method: String,
+    #[serde(default)]
+    pub webhook_headers: String,
+    #[serde(default)]
+    pub webhook_body: String,
+    #[serde(default)]
+    pub webhook_success: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -80,6 +102,11 @@ pub struct TunnelView {
     pub stun_server: String,
     pub keepalive_server: String,
     pub forward: bool,
+    pub webhook_url: String,
+    pub webhook_method: String,
+    pub webhook_headers: String,
+    pub webhook_body: String,
+    pub webhook_success: String,
     pub status: &'static str,
     pub public_addr: Option<String>,
     pub error: Option<String>,
@@ -187,6 +214,11 @@ impl StunState {
                     stun_server: tunnel.stun_server,
                     keepalive_server: tunnel.keepalive_server,
                     forward: tunnel.forward,
+                    webhook_url: tunnel.webhook_url,
+                    webhook_method: tunnel.webhook_method,
+                    webhook_headers: tunnel.webhook_headers,
+                    webhook_body: tunnel.webhook_body,
+                    webhook_success: tunnel.webhook_success,
                     status,
                     public_addr: rt.public_addr,
                     error: rt.error,
@@ -200,6 +232,19 @@ impl StunState {
         tunnel.target_host = tunnel.target_host.trim().to_string();
         tunnel.stun_server = tunnel.stun_server.trim().to_string();
         tunnel.keepalive_server = tunnel.keepalive_server.trim().to_string();
+        tunnel.webhook_url = tunnel.webhook_url.trim().to_string();
+        tunnel.webhook_method = tunnel.webhook_method.trim().to_ascii_uppercase();
+        tunnel.webhook_headers = tunnel.webhook_headers.trim().to_string();
+        tunnel.webhook_body = tunnel.webhook_body.trim().to_string();
+        tunnel.webhook_success = tunnel.webhook_success.trim().to_string();
+        if tunnel.webhook_url.is_empty() {
+            tunnel.webhook_method.clear();
+            tunnel.webhook_headers.clear();
+            tunnel.webhook_body.clear();
+            tunnel.webhook_success.clear();
+        } else if tunnel.webhook_method.is_empty() {
+            tunnel.webhook_method = "POST".to_string();
+        }
         if !tunnel.forward {
             tunnel.target_host.clear();
             tunnel.target_port = 0;
@@ -328,6 +373,26 @@ fn validate_tunnel(tunnel: &StunTunnel, admin_bind: SocketAddr) -> Result<(), &'
     }
     if !tunnel.keepalive_server.is_empty() {
         split_host_port(&tunnel.keepalive_server, 80).map_err(|_| "tunnel_invalid_server")?;
+    }
+    if !tunnel.webhook_url.is_empty() {
+        let method = if tunnel.webhook_method.is_empty() {
+            "POST"
+        } else {
+            tunnel.webhook_method.as_str()
+        };
+        if !matches!(method, "GET" | "POST" | "PUT" | "PATCH") {
+            return Err("tunnel_invalid_webhook");
+        }
+        let sample_url = expand_webhook_url(
+            &tunnel.webhook_url,
+            tunnel,
+            SocketAddr::from(([0, 0, 0, 0], 0)),
+        );
+        let url = reqwest::Url::parse(&sample_url).map_err(|_| "tunnel_invalid_webhook")?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err("tunnel_invalid_webhook");
+        }
+        parse_webhook_headers(&tunnel.webhook_headers).map_err(|_| "tunnel_invalid_webhook")?;
     }
     Ok(())
 }
@@ -504,12 +569,191 @@ impl Drop for AbortClose {
     }
 }
 
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn expand_webhook_url(template: &str, tunnel: &StunTunnel, addr: SocketAddr) -> String {
+    template
+        .replace("{public_addr}", &percent_encode(&format_addr(addr)))
+        .replace("{public_ip}", &percent_encode(&addr.ip().to_string()))
+        .replace("{public_port}", &addr.port().to_string())
+        .replace("{name}", &percent_encode(&tunnel.name))
+        .replace("{listen_port}", &tunnel.listen_port.to_string())
+        .replace("{target_host}", &percent_encode(&tunnel.target_host))
+        .replace("{target_port}", &tunnel.target_port.to_string())
+}
+
+fn expand_webhook_body(template: &str, tunnel: &StunTunnel, addr: SocketAddr) -> String {
+    template
+        .replace("{public_addr}", &format_addr(addr))
+        .replace("{public_ip}", &addr.ip().to_string())
+        .replace("{public_port}", &addr.port().to_string())
+        .replace("{name}", &tunnel.name)
+        .replace("{listen_port}", &tunnel.listen_port.to_string())
+        .replace("{target_host}", &tunnel.target_host)
+        .replace("{target_port}", &tunnel.target_port.to_string())
+}
+
+fn valid_header_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn parse_webhook_headers(raw: &str) -> Result<Vec<(String, String)>, ()> {
+    let mut headers = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once(':').ok_or(())?;
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty()
+            || !name.bytes().all(valid_header_name_byte)
+            || !value
+                .bytes()
+                .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+        {
+            return Err(());
+        }
+        headers.push((name.to_string(), value.to_string()));
+    }
+    Ok(headers)
+}
+
+#[derive(Serialize)]
+struct WebhookPayload<'a> {
+    event: &'static str,
+    name: &'a str,
+    listen_port: u16,
+    target_host: &'a str,
+    target_port: u16,
+    forward: bool,
+    public_ip: String,
+    public_port: u16,
+    public_addr: String,
+}
+
+async fn post_webhook(tunnel: &StunTunnel, addr: SocketAddr) -> Result<(), String> {
+    let method_name = if tunnel.webhook_method.is_empty() {
+        "POST"
+    } else {
+        tunnel.webhook_method.as_str()
+    };
+    let method = match method_name {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        other => return Err(format!("unsupported webhook method {other}")),
+    };
+    let url = expand_webhook_url(&tunnel.webhook_url, tunnel, addr);
+    let headers = parse_webhook_headers(&tunnel.webhook_headers)
+        .map_err(|_| "invalid webhook headers".to_string())?;
+    let has_content_type = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+
+    let body = if !tunnel.webhook_body.is_empty() {
+        Some(expand_webhook_body(&tunnel.webhook_body, tunnel, addr).into_bytes())
+    } else if method == reqwest::Method::GET {
+        None
+    } else {
+        let payload = WebhookPayload {
+            event: "stun_public_address",
+            name: &tunnel.name,
+            listen_port: tunnel.listen_port,
+            target_host: &tunnel.target_host,
+            target_port: tunnel.target_port,
+            forward: tunnel.forward,
+            public_ip: addr.ip().to_string(),
+            public_port: addr.port(),
+            public_addr: format_addr(addr),
+        };
+        Some(
+            serde_json::to_vec(&payload)
+                .map_err(|e| format!("failed to serialize webhook payload: {e}"))?,
+        )
+    };
+
+    let mut builder = WEBHOOK_HTTP.request(method, &url);
+    for (name, value) in &headers {
+        builder = builder.header(name, value);
+    }
+    if let Some(body) = body {
+        if !has_content_type {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        builder = builder.body(body);
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| format!("webhook request failed: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("webhook returned HTTP {status}"));
+    }
+    if !tunnel.webhook_success.is_empty() {
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("failed to read webhook response: {e}"))?;
+        if !text.contains(&tunnel.webhook_success) {
+            return Err(format!(
+                "webhook response missing success string `{}`",
+                tunnel.webhook_success
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn webhook_loop(tunnel: Arc<StunTunnel>, addr: SocketAddr) {
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        match post_webhook(&tunnel, addr).await {
+            Ok(()) => {
+                tracing::info!(
+                    "STUN tunnel {} webhook delivered: {}",
+                    tunnel.name,
+                    format_addr(addr)
+                );
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "STUN tunnel {} webhook attempt {} failed: {}",
+                    tunnel.name,
+                    attempt,
+                    e
+                );
+                tokio::time::sleep(WEBHOOK_RETRY_INTERVAL).await;
+            }
+        }
+    }
+}
+
 async fn supervisor_loop(
     tunnel: Arc<StunTunnel>,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
 ) {
     let name = tunnel.name.clone();
+    let mut webhook_tasks = tokio::task::JoinSet::new();
+    let mut webhook_abort: Option<tokio::task::AbortHandle> = None;
+    let mut webhook_addr: Option<SocketAddr> = None;
     loop {
+        while webhook_tasks.try_join_next().is_some() {}
         match establish_session(&tunnel).await {
             Ok(mut session) => {
                 let public_addr = session.public_addr;
@@ -521,6 +765,16 @@ async fn supervisor_loop(
                     tunnel.target_host,
                     tunnel.target_port
                 );
+                if !tunnel.webhook_url.is_empty() && webhook_addr != Some(public_addr) {
+                    while webhook_tasks.try_join_next().is_some() {}
+                    if let Some(handle) = webhook_abort.take() {
+                        handle.abort();
+                    }
+                    webhook_abort = Some(
+                        webhook_tasks.spawn(webhook_loop(tunnel.clone(), public_addr)),
+                    );
+                    webhook_addr = Some(public_addr);
+                }
                 let mut next_recheck = tokio::time::Instant::now() + RECHECK_INTERVAL;
                 loop {
                     tokio::time::sleep(KEEPALIVE_INTERVAL).await;

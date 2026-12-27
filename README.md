@@ -108,6 +108,68 @@ target is not authenticated by MoleTLS itself; expose your TLS reverse proxy por
 plaintext admin port) and keep authentication in the target service. Forwarding rules whose
 target points at the local admin bind port are rejected with `tunnel_target_reserved`.
 
+Each rule can set an optional **Webhook URL** (`webhook_url`). When the tunnel first becomes
+active and whenever the public mapped address changes, MoleTLS sends a request to that URL.
+Options:
+
+- `webhook_method`: `POST` (default), `PUT`, `PATCH` or `GET`.
+- `webhook_headers`: optional custom headers, one `Name: value` per line (for example
+  `Authorization: Bearer <token>`).
+- `webhook_body`: optional body template with `{public_ip}`, `{public_port}`, `{public_addr}`,
+  `{name}`, `{listen_port}`, `{target_host}`, `{target_port}` placeholders. When blank, non-GET
+  requests send the default JSON payload below and GET requests send no body. `Content-Type:
+  application/json` is added unless a custom header already sets it.
+- `webhook_success`: optional substring that must be present in the response body in addition
+  to an HTTP 2xx status.
+
+The URL itself also supports the same placeholders (values are percent-encoded). Default JSON
+payload:
+
+```json
+{
+  "event": "stun_public_address",
+  "name": "tunnel-name",
+  "listen_port": 6000,
+  "target_host": "127.0.0.1",
+  "target_port": 8448,
+  "forward": true,
+  "public_ip": "203.0.113.10",
+  "public_port": 32145,
+  "public_addr": "203.0.113.10:32145"
+}
+```
+
+Failed deliveries (network error, non-2xx, or missing success string) are retried every 15
+seconds until succeeding; the URL must be `http://` or `https://`.
+
+Example: updating a Cloudflare Page Rule redirect port directly via the API:
+
+- `webhook_url`: `https://api.cloudflare.com/client/v4/zones/<ZONE_ID>/pagerules/<RULE_ID>`
+- `webhook_method`: `PUT`
+- `webhook_headers`: `Authorization: Bearer <API_TOKEN>` (token needs Page Rules write / Zone
+  write permission)
+- `webhook_success`: `"success":true`
+- `webhook_body`:
+
+```json
+{
+  "targets": [
+    {"target": "url", "constraint": {"operator": "matches", "value": "*.alonginwind.top/*"}}
+  ],
+  "actions": [
+    {
+      "id": "forwarding_url",
+      "value": {"url": "https://$1.alonginwind.eu.org:{public_port}/$2", "status_code": 302}
+    }
+  ],
+  "priority": 1,
+  "status": "active"
+}
+```
+
+This only updates the redirect port; updating a DNS `A` record (DDNS) for the target hostname
+is a separate Cloudflare API call and can be handled by a Cloudflare Worker webhook instead.
+
 ### ACME certificates
 
 Open the 证书管理 (Certificates) page to configure the ACME directory URL, optional EAB

@@ -263,6 +263,39 @@ body {
     gap: 4px;
 }
 
+.form-row {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+}
+
+.form-row > .form-group:first-child {
+    padding-top: 15px;
+}
+
+.webhook-fields {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+}
+
+.proxy-form .form-group.webhook-url {
+    flex: 2 1 0;
+}
+
+.proxy-form .form-group.webhook-headers {
+    flex: 1 1 0;
+}
+
+.proxy-form .form-group.full {
+    flex: 1 0 100%;
+}
+
 .form-group.name {
     flex: 1;
 }
