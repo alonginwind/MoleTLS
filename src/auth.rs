@@ -30,9 +30,11 @@ const MIN_PASSWORD_LEN: usize = 8;
 // Login session cookie settings.
 const SESSION_COOKIE: &str = "mole_tls_session";
 const SESSION_TTL_SECS: u64 = 12 * 60 * 60;
-// Consecutive failed credential attempts allowed per 15-minute window.
+// Consecutive failed credential attempts allowed per client IP in a 15-minute window.
 const MAX_FAILURES: u32 = 5;
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+// Upper bound on tracked client IPs so many spoofed sources cannot grow memory.
+const MAX_TRACKED_FAILURES: usize = 4096;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -67,10 +69,10 @@ pub struct UpdateAccountRequest {
 }
 
 /// In-memory admin sessions (keyed by SHA-256 of the cookie token) and a
-/// global failed-attempt limiter shared by login and Basic auth.
+/// per-client-IP failed-attempt limiter shared by login and Basic auth.
 pub struct AuthState {
     sessions: Mutex<HashMap<String, u64>>,
-    failures: Mutex<FailureWindow>,
+    failures: Mutex<HashMap<IpAddr, FailureWindow>>,
 }
 
 struct FailureWindow {
@@ -82,10 +84,7 @@ impl AuthState {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            failures: Mutex::new(FailureWindow {
-                count: 0,
-                start: Instant::now(),
-            }),
+            failures: Mutex::new(HashMap::new()),
         }
     }
 
@@ -123,24 +122,38 @@ impl AuthState {
         self.sessions.lock().unwrap().clear();
     }
 
-    fn rate_limited(&self) -> bool {
+    fn rate_limited(&self, ip: IpAddr) -> bool {
         let failures = self.failures.lock().unwrap();
-        failures.count >= MAX_FAILURES && failures.start.elapsed() < FAILURE_WINDOW
+        failures
+            .get(&ip)
+            .map(|window| window.count >= MAX_FAILURES && window.start.elapsed() < FAILURE_WINDOW)
+            .unwrap_or(false)
     }
 
-    fn record_failure(&self) {
+    fn record_failure(&self, ip: IpAddr) {
+        let now = Instant::now();
         let mut failures = self.failures.lock().unwrap();
-        if failures.start.elapsed() >= FAILURE_WINDOW {
-            failures.count = 0;
-            failures.start = Instant::now();
+        if failures.len() >= MAX_TRACKED_FAILURES {
+            failures.retain(|_, window| now.duration_since(window.start) < FAILURE_WINDOW);
+            // Still full after dropping expired entries: keep the table bounded.
+            if failures.len() >= MAX_TRACKED_FAILURES && !failures.contains_key(&ip) {
+                tracing::warn!("failure table full; not tracking failed attempt from {}", ip);
+                return;
+            }
         }
-        failures.count += 1;
+        let window = failures.entry(ip).or_insert(FailureWindow {
+            count: 0,
+            start: now,
+        });
+        if window.start.elapsed() >= FAILURE_WINDOW {
+            window.count = 0;
+            window.start = now;
+        }
+        window.count = window.count.saturating_add(1);
     }
 
-    fn reset_failures(&self) {
-        let mut failures = self.failures.lock().unwrap();
-        failures.count = 0;
-        failures.start = Instant::now();
+    fn reset_failures(&self, ip: IpAddr) {
+        self.failures.lock().unwrap().remove(&ip);
     }
 }
 
@@ -180,6 +193,38 @@ fn is_https(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .map(|v| v.eq_ignore_ascii_case("https"))
         .unwrap_or(false)
+}
+
+/// Maps IPv4-mapped IPv6 addresses (dual-stack sockets) to their IPv4 form.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+/// Resolves the client IP used for rate limiting. Forwarded headers are only
+/// trusted from a loopback peer (the bundled reverse-proxy listener, which
+/// overwrites X-Forwarded-For with its socket peer); direct and LAN clients
+/// are keyed by their socket address so they cannot spoof their identity.
+fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+    let peer_ip = canonical_ip(peer.ip());
+    if !peer_ip.is_loopback() {
+        return peer_ip;
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| {
+            value
+                .rsplit(',')
+                .find_map(|part| part.trim().parse::<IpAddr>().ok())
+        })
+        .map(canonical_ip)
+        .unwrap_or(peer_ip)
 }
 
 fn is_local_or_private_ip(ip: IpAddr) -> bool {
@@ -330,19 +375,20 @@ pub async fn login(
         tracing::warn!("rejected default-password login from non-local request");
         return api_error(StatusCode::FORBIDDEN, "local_setup_required");
     }
-    if state.auth.rate_limited() {
-        tracing::warn!("login rate limited");
+    let client = client_ip(&headers, peer);
+    if state.auth.rate_limited(client) {
+        tracing::warn!("login rate limited for {}", client);
         return api_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
     }
     let account = state.account.read().unwrap().clone();
     // Always run bcrypt so a wrong username is not revealed by response timing.
     let pass_ok = verify_password(req.password, account.password_hash.clone()).await;
     if req.username != account.username || !pass_ok {
-        state.auth.record_failure();
-        tracing::warn!("failed login attempt for user {}", req.username);
+        state.auth.record_failure(client);
+        tracing::warn!("failed login attempt for user {} from {}", req.username, client);
         return api_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     }
-    state.auth.reset_failures();
+    state.auth.reset_failures(client);
     let Some(token) = state.auth.issue() else {
         tracing::error!("failed to generate session token");
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
@@ -440,21 +486,22 @@ pub async fn require_auth(
         .and_then(|v| v.to_str().ok())
         .and_then(parse_basic)
     {
-        if state.auth.rate_limited() {
-            tracing::warn!("authentication rate limited");
+        let client = client_ip(req.headers(), peer);
+        if state.auth.rate_limited(client) {
+            tracing::warn!("authentication rate limited for {}", client);
             return api_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
         }
         let account = state.account.read().unwrap().clone();
         // Always run bcrypt so a wrong username is not revealed by response timing.
         let pass_ok = verify_password(pass, account.password_hash.clone()).await;
         if user == account.username && pass_ok {
-            state.auth.reset_failures();
+            state.auth.reset_failures(client);
             if account.must_change_password && !allowed_during_password_change(&req) {
                 return api_error(StatusCode::FORBIDDEN, "password_change_required");
             }
             return next.run(req).await;
         }
-        state.auth.record_failure();
+        state.auth.record_failure(client);
     }
 
     tracing::warn!("unauthorized: {} {}", req.method(), req.uri());

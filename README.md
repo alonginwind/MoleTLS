@@ -68,9 +68,11 @@ New passwords must be at least 8 characters.
 The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
 session cookie (marked `Secure` when accessed through a TLS reverse proxy); passwords are no
 longer stored in browser storage. Logging out, changing credentials, or restarting the server
-invalidates sessions. Five consecutive failed login/Basic attempts within 15 minutes trigger
-temporary rate limiting (`429 too_many_attempts`). HTTP Basic remains available for curl/API
-clients over TLS.
+invalidates sessions. Five consecutive failed login/Basic attempts within 15 minutes from the
+same client IP trigger temporary rate limiting (`429 too_many_attempts`) for that client only;
+the client IP comes from the socket peer, or from the `X-Forwarded-For` header written by
+MoleTLS's own reverse-proxy listeners when the connection arrives over loopback. HTTP Basic
+remains available for curl/API clients over TLS.
 
 ### STUN NAT traversal
 

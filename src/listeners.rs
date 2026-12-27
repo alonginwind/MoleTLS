@@ -9,6 +9,7 @@ use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
 use hyper_util::service::TowerToHyperService;
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -90,19 +91,18 @@ impl Listeners {
     }
 }
 
-fn port_router(state: AppState, port: u16) -> Router {
+fn port_router(state: AppState, port: u16, peer: IpAddr) -> Router {
     Router::new().fallback(move |req: axum::extract::Request| {
         let state = state.clone();
-        async move { proxy::handle_on_port(req, state, port).await }
+        async move { proxy::handle_on_port(req, state, port, peer).await }
     })
 }
 
 async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
-    let router = port_router(state, port);
     loop {
         match listener.accept().await {
-            Ok((stream, _peer)) => {
-                let router = router.clone();
+            Ok((stream, peer)) => {
+                let router = port_router(state.clone(), port, peer.ip());
                 tokio::spawn(async move {
                     let service = TowerToHyperService::new(router);
                     if let Err(e) = ConnectionBuilder::new(TokioExecutor::new())
@@ -119,12 +119,11 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
 }
 
 async fn serve_tls(listener: TcpListener, acceptor: TlsAcceptor, state: AppState, port: u16) {
-    let router = port_router(state, port);
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
                 let acceptor = acceptor.clone();
-                let router = router.clone();
+                let router = port_router(state.clone(), port, peer.ip());
                 tokio::spawn(async move {
                     let tls_stream = match acceptor.accept(stream).await {
                         Ok(stream) => stream,

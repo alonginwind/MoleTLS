@@ -13,6 +13,7 @@ use crate::stun::StunState;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, RwLock};
 
 // Proxy entries file (relative to the working directory).
@@ -133,7 +134,7 @@ pub fn host_header(req: &Request) -> String {
         .to_string()
 }
 
-async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
+async fn proxy_to(req: Request, config: &ProxyConfig, peer: IpAddr) -> impl IntoResponse {
     let method = req.method().clone();
     let path = req.uri().path();
     let query = req.uri().query().unwrap_or("");
@@ -153,7 +154,7 @@ async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
 
     let mut builder = hyper::Request::builder().method(method).uri(&uri);
     for (k, v) in &parts.headers {
-        if k != "host" && k != "x-forwarded-proto" {
+        if k != "host" && k != "x-forwarded-proto" && k != "x-forwarded-for" {
             builder = builder.header(k, v);
         }
     }
@@ -163,6 +164,9 @@ async fn proxy_to(req: Request, config: &ProxyConfig) -> impl IntoResponse {
         "X-Forwarded-Proto",
         if config.tls { "https" } else { "http" },
     );
+    // Overwrite any client-supplied X-Forwarded-For with the socket peer so the
+    // admin API can rate limit by the real client IP.
+    builder = builder.header("X-Forwarded-For", peer.to_string());
 
     let outbound = match builder.body(body) {
         Ok(req) => req,
@@ -188,22 +192,28 @@ pub async fn forward(
     state: &AppState,
     req_host: &str,
     port: u16,
+    peer: IpAddr,
 ) -> Option<Response<Body>> {
     let configs = state.proxies.read().unwrap().clone();
     let config = find_proxy_by_domain(&configs, req_host, port)?;
 
     tracing::info!("{} {} -> {}", req_host, req.uri().path(), config.target_url);
-    Some(proxy_to(req, config).await.into_response())
+    Some(proxy_to(req, config, peer).await.into_response())
 }
 
 /// Entry point for a per-port proxy listener: matches the Host header among
 /// proxy entries bound to `port`, otherwise logs and returns 404.
-pub async fn handle_on_port(req: Request, state: AppState, port: u16) -> Response<Body> {
+pub async fn handle_on_port(
+    req: Request,
+    state: AppState,
+    port: u16,
+    peer: IpAddr,
+) -> Response<Body> {
     let req_host = host_header(&req);
     let method = req.method().clone();
     let raw_path = req.uri().path().to_string();
 
-    if let Some(resp) = forward(req, &state, &req_host, port).await {
+    if let Some(resp) = forward(req, &state, &req_host, port, peer).await {
         return resp;
     }
 
