@@ -52,19 +52,14 @@ MOLETLS_ADMIN_BIND=0.0.0.0 ./mole-tls
 ```
 
 This exposes the admin UI over plaintext HTTP; use it only during initial setup
-(or inside a trusted LAN), change the default password, and switch back to the
+(or inside a trusted LAN), change the initial password, and switch back to the
 loopback default (or firewall the port) once the TLS reverse proxy is configured.
 
-Default admin credentials are `admin` / `admin` (defined in `src/auth.rs`). On first run
-the account is written to `account.json` in the working directory (bcrypt hash, owner-only
-permissions). **When signing in with the default password, changing it is mandatory**: until
-a new password is set, the admin UI only shows the change-password form and every admin API
-other than `GET/POST /api/account` returns `403 password_change_required`. While the default
-password is active, only direct loopback/LAN connections are accepted; requests through the TLS
-reverse proxy or from public peers return `403 local_setup_required`, so change the password
-locally (or via the temporary LAN admin bind) before exposing the proxy. After changing it,
-use the Settings page (账户管理) or the account API below; `account.json` survives restarts.
-New passwords must be at least 8 characters.
+On first run a random initial password is generated for username `admin` and printed to
+the console (start the server in a terminal to read it); it is shown only once. The
+account is written to `account.json` in the working directory (bcrypt hash, owner-only
+permissions). Change the password from the Settings page (账户管理) or the account API
+below; `account.json` survives restarts. New passwords must be at least 8 characters.
 The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
 session cookie (marked `Secure` when accessed through a TLS reverse proxy); passwords are no
 longer stored in browser storage. Logging out, changing credentials, or restarting the server
@@ -216,12 +211,11 @@ entries on the same port; the base domain itself does not match).
 ## Testing
 
 ```bash
-# Mandatory first step after a fresh start: default password must be changed first
-# (other admin APIs return 403 password_change_required until then; the forced
-# change does not re-verify the current password)
-curl -u admin:admin -X POST http://localhost:7999/api/account \
+# Change the random initial password that was printed to the console on first start
+# (replace <initial-password> below).
+curl -u admin:<initial-password> -X POST http://localhost:7999/api/account \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","new_password":"newsecret"}'
+  -d '{"current_password":"<initial-password>","username":"admin","new_password":"newsecret"}'
 
 # Frontend page
 curl http://localhost:7999/

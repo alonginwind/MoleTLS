@@ -16,14 +16,13 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Account file (relative to the working directory), holding the bcrypt hash.
 const ACCOUNT_FILE: &str = "account.json";
 const DEFAULT_USER: &str = "admin";
-const DEFAULT_PASS: &str = "admin";
 // bcrypt cost: 10 keeps the per-request check fast enough while remaining strong.
 const BCRYPT_COST: u32 = 10;
 const MIN_PASSWORD_LEN: usize = 8;
@@ -40,13 +39,11 @@ const MAX_TRACKED_FAILURES: usize = 4096;
 pub struct Account {
     pub username: String,
     pub password_hash: String,
-    pub must_change_password: bool,
 }
 
 #[derive(Serialize)]
 pub struct SessionResponse {
     pub authenticated: bool,
-    pub must_change_password: bool,
     pub username: String,
 }
 
@@ -227,46 +224,6 @@ fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
         .unwrap_or(peer_ip)
 }
 
-fn is_local_or_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            if s[0] == 0
-                && s[1] == 0
-                && s[2] == 0
-                && s[3] == 0
-                && s[4] == 0
-                && s[5] == 0xffff
-            {
-                let v4 = Ipv4Addr::new(
-                    (s[6] >> 8) as u8,
-                    s[6] as u8,
-                    (s[7] >> 8) as u8,
-                    s[7] as u8,
-                );
-                return is_local_or_private_ip(IpAddr::V4(v4));
-            }
-            v6.is_loopback()
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xfe00) == 0xfc00
-        }
-    }
-}
-
-/// Requests during the initial/default-password phase are only allowed from a
-/// direct local/LAN connection: proxied requests (which carry X-Forwarded-Proto)
-/// and public peers are rejected.
-fn is_initial_setup_direct(headers: &HeaderMap, peer: SocketAddr) -> bool {
-    !headers.contains_key("x-forwarded-proto") && is_local_or_private_ip(peer.ip())
-}
-
 fn add_cookie(resp: &mut Response<Body>, cookie: &str) {
     match HeaderValue::from_str(cookie) {
         Ok(value) => {
@@ -294,24 +251,22 @@ fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
 }
 
 impl Account {
-    /// Loads the persisted account, creating the default admin/admin account on first run.
+    /// Loads the persisted account, creating the random-password admin account on first run.
     pub fn load_or_init() -> Result<Self, String> {
         match fs::read_to_string(ACCOUNT_FILE) {
-            Ok(raw) => match serde_json::from_str::<Account>(&raw) {
-                Ok(mut account) => {
-                    // Legacy accounts created with the default password must be forced to change it.
-                    if bcrypt::verify(DEFAULT_PASS, &account.password_hash).unwrap_or(false) {
-                        account.must_change_password = true;
-                    }
-                    Ok(account)
-                }
-                Err(e) => Err(format!("failed to parse {ACCOUNT_FILE}: {e}")),
-            },
+            Ok(raw) => serde_json::from_str::<Account>(&raw)
+                .map_err(|e| format!("failed to parse {ACCOUNT_FILE}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let account = default_account();
+                let (account, password) = default_account();
                 if let Err(e) = account.save() {
                     tracing::error!("failed to write {ACCOUNT_FILE}: {e}");
                 }
+                tracing::warn!(
+                    "initialized admin account: username={} password={}",
+                    DEFAULT_USER,
+                    password
+                );
+                tracing::warn!("save this password now; it will not be shown again");
                 Ok(account)
             }
             Err(e) => Err(format!("failed to read {ACCOUNT_FILE}: {e}")),
@@ -331,12 +286,21 @@ impl Account {
     }
 }
 
-fn default_account() -> Account {
-    Account {
+fn random_password() -> String {
+    let mut bytes = [0u8; 18];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("generate random initial password");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn default_account() -> (Account, String) {
+    let password = random_password();
+    let account = Account {
         username: DEFAULT_USER.to_string(),
-        password_hash: bcrypt::hash(DEFAULT_PASS, BCRYPT_COST).expect("hash default password"),
-        must_change_password: true,
-    }
+        password_hash: bcrypt::hash(&password, BCRYPT_COST).expect("hash initial password"),
+    };
+    (account, password)
 }
 
 /// Extracts `(username, password)` from an `Authorization: Basic ...` header value.
@@ -369,12 +333,6 @@ pub async fn login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Response<Body> {
-    if state.account.read().unwrap().must_change_password
-        && !is_initial_setup_direct(&headers, peer)
-    {
-        tracing::warn!("rejected default-password login from non-local request");
-        return api_error(StatusCode::FORBIDDEN, "local_setup_required");
-    }
     let client = client_ip(&headers, peer);
     if state.auth.rate_limited(client) {
         tracing::warn!("login rate limited for {}", client);
@@ -397,10 +355,7 @@ pub async fn login(
     tracing::info!("admin logged in: {}", account.username);
     let mut resp = (
         StatusCode::OK,
-        Json(serde_json::json!({
-            "username": account.username,
-            "must_change_password": account.must_change_password
-        })),
+        Json(serde_json::json!({ "username": account.username })),
     )
         .into_response();
     add_cookie(&mut resp, &cookie);
@@ -422,7 +377,6 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
 /// triggering an auth-failure warning (used by the UI on startup).
 pub async fn session(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Json<SessionResponse> {
     let authenticated = session_token(&headers)
@@ -431,32 +385,14 @@ pub async fn session(
     if !authenticated {
         return Json(SessionResponse {
             authenticated: false,
-            must_change_password: false,
             username: String::new(),
         });
     }
     let account = state.account.read().unwrap();
-    if account.must_change_password && !is_initial_setup_direct(&headers, peer) {
-        return Json(SessionResponse {
-            authenticated: false,
-            must_change_password: false,
-            username: String::new(),
-        });
-    }
     Json(SessionResponse {
         authenticated: true,
-        must_change_password: account.must_change_password,
         username: account.username.clone(),
     })
-}
-
-/// Routes reachable while the default password still has to be changed.
-fn allowed_during_password_change(req: &Request) -> bool {
-    req.uri().path() == "/api/account"
-}
-
-fn password_change_required(state: &AppState) -> bool {
-    state.account.read().unwrap().must_change_password
 }
 
 /// Rejects admin API requests without a valid session cookie or Basic credentials.
@@ -467,15 +403,8 @@ pub async fn require_auth(
     req: Request,
     next: Next,
 ) -> Response<Body> {
-    if password_change_required(&state) && !is_initial_setup_direct(req.headers(), peer) {
-        tracing::warn!("rejected admin request during initial password setup from non-local source");
-        return api_error(StatusCode::FORBIDDEN, "local_setup_required");
-    }
     if let Some(token) = session_token(req.headers()) {
         if state.auth.is_valid(&token) {
-            if password_change_required(&state) && !allowed_during_password_change(&req) {
-                return api_error(StatusCode::FORBIDDEN, "password_change_required");
-            }
             return next.run(req).await;
         }
     }
@@ -496,9 +425,6 @@ pub async fn require_auth(
         let pass_ok = verify_password(pass, account.password_hash.clone()).await;
         if user == account.username && pass_ok {
             state.auth.reset_failures(client);
-            if account.must_change_password && !allowed_during_password_change(&req) {
-                return api_error(StatusCode::FORBIDDEN, "password_change_required");
-            }
             return next.run(req).await;
         }
         state.auth.record_failure(client);
@@ -540,19 +466,11 @@ pub async fn update_account(
     }
 
     let current = state.account.read().unwrap().clone();
-    // The forced first-login password change already authenticated with the
-    // current credentials, so it does not need to verify them again.
-    if !current.must_change_password
-        && !verify_password(req.current_password, current.password_hash.clone()).await
-    {
+    if !verify_password(req.current_password, current.password_hash.clone()).await {
         return bad_request("wrong_password");
     }
-    if current.must_change_password && new_password.is_empty() {
-        return bad_request("new_password_required");
-    }
 
-    let password_changed = !new_password.is_empty();
-    let password_hash = if !password_changed {
+    let password_hash = if new_password.is_empty() {
         current.password_hash
     } else {
         match hash_password(new_password).await {
@@ -567,11 +485,6 @@ pub async fn update_account(
     let updated = Account {
         username,
         password_hash,
-        must_change_password: if password_changed {
-            false
-        } else {
-            current.must_change_password
-        },
     };
     if let Err(e) = updated.save() {
         tracing::error!("failed to persist {ACCOUNT_FILE}: {e}");
