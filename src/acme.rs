@@ -1237,30 +1237,33 @@ pub async fn issue_cert(
     }
 
     tracing::info!("starting ACME issuance for {}", domain);
-    let result = {
-        let _guard = state.acme.issue_lock.lock().await;
-        run_issuance(&state.acme, &domain).await
-    };
-    {
-        let mut status = state.acme.status.write().unwrap();
-        let entry = status.entry(domain.clone()).or_default();
-        entry.issuing = false;
-        entry.error = result.as_ref().err().cloned();
-    }
-    match &result {
-        Ok(()) => {
-            state
-                .acme
-                .record_log(&domain, "info", "certificate issued".to_string());
-            tracing::info!("ACME certificate issued for {}", domain)
+    // Run issuance in a detached task: a handler future polled by hyper is
+    // dropped when the browser request disconnects, which would silently
+    // abort issuance halfway through.
+    let acme = state.acme.clone();
+    let task_domain = domain.clone();
+    tokio::spawn(async move {
+        let result = {
+            let _guard = acme.issue_lock.lock().await;
+            run_issuance(&acme, &task_domain).await
+        };
+        {
+            let mut status = acme.status.write().unwrap();
+            let entry = status.entry(task_domain.clone()).or_default();
+            entry.issuing = false;
+            entry.error = result.as_ref().err().cloned();
         }
-        Err(e) => {
-            state
-                .acme
-                .record_log(&domain, "error", format!("issuance failed: {e}"));
-            tracing::warn!("ACME issuance failed for {}: {}", domain, e)
+        match &result {
+            Ok(()) => {
+                acme.record_log(&task_domain, "info", "certificate issued".to_string());
+                tracing::info!("ACME certificate issued for {}", task_domain)
+            }
+            Err(e) => {
+                acme.record_log(&task_domain, "error", format!("issuance failed: {e}"));
+                tracing::warn!("ACME issuance failed for {}: {}", task_domain, e)
+            }
         }
-    }
+    });
     (StatusCode::OK, Json(build_response(&state.acme))).into_response()
 }
 

@@ -3,6 +3,7 @@ use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct CertsResponse {
@@ -194,6 +195,46 @@ pub fn CertsPage() -> impl IntoView {
             }
         });
     };
+
+    // Poll certificate status so background issuance updates are visible without
+    // reloading the page; refresh an open log view once its domain finishes.
+    let poll_certs = move || {
+        spawn_local(async move {
+            if let Ok(resp) = Request::get("/api/certs").send().await {
+                if resp.ok() {
+                    if let Ok(info) = resp.json::<CertsResponse>().await {
+                        let finished: Vec<String> = data
+                            .get_untracked()
+                            .map(|prev| {
+                                prev.domains
+                                    .iter()
+                                    .filter(|d| d.status == "issuing")
+                                    .filter(|d| {
+                                        info.domains.iter().any(|n| {
+                                            n.domain == d.domain && n.status != "issuing"
+                                        })
+                                    })
+                                    .map(|d| d.domain.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        data.set(Some(info));
+                        for domain in finished {
+                            if log_open.get_untracked().as_deref() == Some(domain.as_str())
+                                || log_preview.get_untracked().as_deref() == Some(domain.as_str())
+                            {
+                                load_logs(domain);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    };
+    Effect::new(move |_| poll_certs());
+    if let Ok(interval) = set_interval_with_handle(poll_certs, Duration::from_secs(2)) {
+        on_cleanup(move || interval.clear());
+    }
 
     let issue_domain = {
         let data = data;
