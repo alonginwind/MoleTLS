@@ -239,7 +239,7 @@ curl http://localhost:7999/
 
 # Admin API (login required; Basic auth still works for scripts)
 curl -u admin:newsecret http://localhost:7999/api/status
-# {"status":"running","backend":"httpbin.org","port":7999}
+# {"status":"running","cpu_percent":1.2,"mem_total_bytes":...,"mem_used_bytes":...,"mem_percent":...}
 
 # Cookie session flow used by the browser (cookie jar holds the session)
 curl -c cookies.txt -X POST http://localhost:7999/api/login \
