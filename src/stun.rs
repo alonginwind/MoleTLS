@@ -61,35 +61,24 @@ static WEBHOOK_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock:
         .expect("failed to build webhook HTTP client")
 });
 
-fn default_forward() -> bool {
-    true
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StunTunnel {
     pub name: String,
     pub listen_port: u16,
     pub target_host: String,
     pub target_port: u16,
-    #[serde(default)]
     pub stun_server: String,
-    #[serde(default)]
     pub keepalive_server: String,
     /// When false the rule only maintains the STUN mapping and reports the
     /// public address; no local listener or forwarding is started.
-    #[serde(default = "default_forward")]
     pub forward: bool,
-    /// Optional webhook URL notified with the public address on first success
-    /// and whenever the mapped address changes.
-    #[serde(default)]
+    /// Webhook target URL. Empty disables the webhook; when the webhook is
+    /// enabled, a non-empty http(s) URL is required. Requests are sent on
+    /// first STUN success and whenever the public address changes.
     pub webhook_url: String,
-    #[serde(default)]
     pub webhook_method: String,
-    #[serde(default)]
     pub webhook_headers: String,
-    #[serde(default)]
     pub webhook_body: String,
-    #[serde(default)]
     pub webhook_success: String,
 }
 

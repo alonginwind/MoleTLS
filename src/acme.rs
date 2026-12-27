@@ -52,15 +52,10 @@ static ACME_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AcmeConfig {
-    #[serde(default)]
     pub directory_url: String,
-    #[serde(default)]
     pub eab_kid: String,
-    #[serde(default)]
     pub eab_hmac_key: String,
-    #[serde(default)]
     pub cf_api_token: String,
-    #[serde(default)]
     pub domains: Vec<String>,
 }
 
@@ -842,11 +837,8 @@ pub struct UpdateSettingsRequest {
     pub directory_url: String,
     // None or empty keeps the stored value unchanged; EAB credentials and
     // secrets are never echoed back.
-    #[serde(default)]
     pub eab_kid: Option<String>,
-    #[serde(default)]
     pub eab_hmac_key: Option<String>,
-    #[serde(default)]
     pub cf_api_token: Option<String>,
 }
 

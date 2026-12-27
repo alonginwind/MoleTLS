@@ -28,7 +28,6 @@ pub struct ProxyConfig {
     pub domain: String,
     pub target_url: String,
     pub port: u16,
-    #[serde(default)]
     pub tls: bool,
 }
 

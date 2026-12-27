@@ -38,7 +38,6 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub struct Account {
     pub username: String,
     pub password_hash: String,
-    #[serde(default)]
     pub must_change_password: bool,
 }
 
@@ -62,7 +61,6 @@ pub struct LoginRequest {
 
 #[derive(Deserialize)]
 pub struct UpdateAccountRequest {
-    #[serde(default)]
     pub current_password: String,
     pub username: String,
     pub new_password: Option<String>,

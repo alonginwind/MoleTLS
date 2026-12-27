@@ -5,17 +5,12 @@ use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Clone, Deserialize)]
 struct Tunnel {
     name: String,
     listen_port: u16,
     target_host: String,
     target_port: u16,
-    #[serde(default = "default_true")]
     forward: bool,
     status: String,
     public_addr: Option<String>,
