@@ -140,6 +140,8 @@ pub fn t(key: &str) -> &'static str {
         "cert_status_expired" => "已过期",
         "cert_status_error" => "失败",
         "cert_expires_at" => "到期时间",
+        "cert_logs_title" => "证书申请日志",
+        "no_cert_logs" => "暂无申请日志",
         "invalid_directory" => "ACME 目录地址无效",
         "invalid_eab" => "EAB 凭据格式无效",
         "domain_invalid" => "域名格式不正确",

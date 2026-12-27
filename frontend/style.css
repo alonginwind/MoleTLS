@@ -807,6 +807,28 @@ body {
     text-align: right;
 }
 
+.acme-log-row {
+    display: flex;
+    gap: 8px;
+    padding: 2px 0;
+    color: #444;
+    align-items: flex-start;
+}
+
+.acme-log-row.acme-log-warn {
+    color: #ad6800;
+}
+
+.acme-log-row.acme-log-error {
+    color: #ff4d4f;
+}
+
+.acme-log-message {
+    flex: 1;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 /* Certificates */
 .cert-form {
     display: flex;

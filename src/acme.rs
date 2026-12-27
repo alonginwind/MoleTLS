@@ -1,5 +1,6 @@
 // ACME (RFC 8555) certificate automation: Cloudflare DNS-01 validation, issuance and management API.
 
+use crate::logs::{format_time_utc, now_millis, MAX_LOGS_PER_RULE};
 use crate::proxy::AppState;
 use axum::{
     body::Body,
@@ -17,9 +18,9 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // All ACME state lives under certs/ (relative to the working directory).
@@ -37,6 +38,8 @@ pub(crate) fn cert_dir_name(domain: &str) -> String {
 const CONFIG_FILE: &str = "certs/config.json";
 const ACCOUNT_KEY_FILE: &str = "certs/account_key.pem";
 const POLL_ATTEMPTS: u32 = 30;
+// Order signing can sit in "processing" longer than authorization validation.
+const FINALIZE_POLL_ATTEMPTS: u32 = 60;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 // Renew shortly before expiry; CA-issued certificate lifetimes are moving to 30 days.
 const RENEW_BEFORE_SECS: i64 = 2 * 24 * 60 * 60;
@@ -115,9 +118,17 @@ struct RuntimeStatus {
     error: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct AcmeLog {
+    pub time: String,
+    pub level: String,
+    pub message: String,
+}
+
 pub struct AcmeState {
     config: RwLock<AcmeConfig>,
     status: RwLock<HashMap<String, RuntimeStatus>>,
+    logs: Mutex<HashMap<String, VecDeque<AcmeLog>>>,
     // Serialises issuance so concurrent requests don't race on the account nonce.
     issue_lock: tokio::sync::Mutex<()>,
 }
@@ -127,8 +138,57 @@ impl AcmeState {
         Self {
             config: RwLock::new(AcmeConfig::load_or_init()),
             status: RwLock::new(HashMap::new()),
+            logs: Mutex::new(HashMap::new()),
             issue_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Appends a log entry for a certificate domain, evicting the oldest beyond the cap.
+    pub fn record_log(&self, domain: &str, level: &str, message: String) {
+        let mut map = self.logs.lock().unwrap();
+        let list = map.entry(domain.to_string()).or_default();
+        if list.len() >= MAX_LOGS_PER_RULE {
+            list.pop_front();
+        }
+        list.push_back(AcmeLog {
+            time: format_time_utc(now_millis()),
+            level: level.to_string(),
+            message,
+        });
+    }
+
+    /// Returns a domain's log entries, newest first.
+    pub fn list_logs(&self, domain: &str) -> Vec<AcmeLog> {
+        let map = self.logs.lock().unwrap();
+        map.get(domain)
+            .map(|list| list.iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_logs(&self, domain: &str) {
+        self.logs.lock().unwrap().remove(domain);
+    }
+}
+
+/// Per-domain issuance log sink: mirrors messages to tracing and the in-memory store.
+#[derive(Clone, Copy)]
+struct IssueLog<'a> {
+    state: &'a AcmeState,
+    domain: &'a str,
+}
+
+impl IssueLog<'_> {
+    fn record(&self, level: &str, message: String) {
+        match level {
+            "warn" => tracing::warn!("ACME[{}]: {}", self.domain, message),
+            "error" => tracing::error!("ACME[{}]: {}", self.domain, message),
+            _ => tracing::info!("ACME[{}]: {}", self.domain, message),
+        }
+        self.state.record_log(self.domain, level, message);
+    }
+
+    fn info(&self, message: impl Into<String>) {
+        self.record("info", message.into());
     }
 }
 
@@ -233,7 +293,7 @@ struct JwsResponse {
     body: String,
 }
 
-struct AcmeSession {
+struct AcmeSession<'a> {
     key: AccountKey,
     new_nonce_url: String,
     new_account_url: String,
@@ -242,6 +302,7 @@ struct AcmeSession {
     eab_hmac_key: String,
     nonce: Option<String>,
     kid: Option<String>,
+    log: IssueLog<'a>,
 }
 
 fn header_value(resp: &reqwest::Response, name: &str) -> Option<String> {
@@ -297,15 +358,18 @@ async fn fetch_directory(directory_url: &str) -> Result<(String, String, String)
     ))
 }
 
-impl AcmeSession {
+impl<'a> AcmeSession<'a> {
     async fn new(
         directory_url: &str,
         eab_kid: String,
         eab_hmac_key: String,
+        log: IssueLog<'a>,
     ) -> Result<Self, String> {
         let key = AccountKey::load_or_create()?;
+        log.info(format!("fetching directory {directory_url}"));
         let (new_nonce_url, new_account_url, new_order_url) =
             fetch_directory(directory_url).await?;
+        log.info("directory loaded");
         Ok(Self {
             key,
             new_nonce_url,
@@ -315,6 +379,7 @@ impl AcmeSession {
             eab_hmac_key,
             nonce: None,
             kid: None,
+            log,
         })
     }
 
@@ -434,6 +499,7 @@ impl AcmeSession {
             .location
             .ok_or_else(|| "newAccount response missing Location header".to_string())?;
         self.kid = Some(kid);
+        self.log.info("account ready");
         Ok(())
     }
 
@@ -460,6 +526,11 @@ impl AcmeSession {
         if authorizations.is_empty() {
             return Err("order returned no authorizations".to_string());
         }
+        self.log.info(format!(
+            "order created for {} ({} authorization(s))",
+            domain,
+            authorizations.len()
+        ));
         let finalize = order
             .get("finalize")
             .and_then(|v| v.as_str())
@@ -486,6 +557,8 @@ impl AcmeSession {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         if status == "valid" {
+            self.log
+                .info(format!("authorization for {} already valid", domain));
             return Ok(());
         }
         let challenge = authz
@@ -521,33 +594,58 @@ impl AcmeSession {
             .strip_prefix("*.")
             .unwrap_or(authz_identifier);
         let record_name = format!("_acme-challenge.{base_domain}");
+        self.log
+            .info(format!("creating DNS TXT record {} for {}", record_name, domain));
         let record = dns.create_txt(base_domain, &record_name, &digest_value).await?;
+        self.log
+            .info(format!("DNS TXT record {} created", record_name));
 
+        let log = self.log;
         let result: Result<(), String> = async {
-            crate::dns::wait_for_txt(&record_name, &digest_value).await?;
+            crate::dns::wait_for_txt(&record_name, &digest_value, |level, message| {
+                log.record(level, message);
+            })
+            .await?;
+            log.info(format!(
+                "TXT record {} propagated; triggering dns-01 challenge",
+                record_name
+            ));
             let trigger_payload = json!({});
             self.post(&challenge_url, Some(&trigger_payload), false).await?;
+            log.info(format!(
+                "dns-01 challenge submitted for {}; waiting for validation",
+                domain
+            ));
             self.poll_authorization(authz_url).await
         }
         .await;
 
         if let Err(e) = dns.delete_txt(&record).await {
-            tracing::warn!("failed to remove DNS TXT record {}: {}", record_name, e);
+            self.log.record(
+                "warn",
+                format!("failed to remove DNS TXT record {}: {}", record_name, e),
+            );
         }
         result
     }
 
     async fn poll_authorization(&mut self, authz_url: &str) -> Result<(), String> {
-        for _ in 0..POLL_ATTEMPTS {
+        for attempt in 1..=POLL_ATTEMPTS {
             tokio::time::sleep(POLL_INTERVAL).await;
             let resp = self.post(authz_url, None, false).await?;
             let authz: Value = serde_json::from_str(&resp.body)
                 .map_err(|e| format!("invalid authorization JSON: {e}"))?;
-            match authz
+            let status = authz
                 .get("status")
                 .and_then(|v| v.as_str())
-                .unwrap_or_default()
-            {
+                .unwrap_or_default();
+            self.log.info(format!(
+                "authorization poll {}/{}: {}",
+                attempt,
+                POLL_ATTEMPTS,
+                if status.is_empty() { "unknown" } else { status }
+            ));
+            match status {
                 "valid" => return Ok(()),
                 "pending" | "processing" => continue,
                 other => {
@@ -575,6 +673,7 @@ impl AcmeSession {
         domain: &str,
         order: &PendingOrder,
     ) -> Result<(String, String), String> {
+        self.log.info(format!("finalizing order for {}", domain));
         let (csr_der, key_pem) = generate_csr(domain)?;
         let payload = json!({ "csr": URL_SAFE_NO_PAD.encode(&csr_der) });
         let resp = self.post(&order.finalize, Some(&payload), false).await?;
@@ -585,14 +684,23 @@ impl AcmeSession {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
+        self.log.info(format!(
+            "finalize accepted for {}: order status {}",
+            domain,
+            if status.is_empty() { "unknown" } else { status.as_str() }
+        ));
+        let mut last_logged = status.clone();
         let mut polls = 0;
         while status != "valid" {
             if status == "invalid" {
                 return Err(order_error(&order_state)
                     .unwrap_or_else(|| "certificate order became invalid".to_string()));
             }
-            if polls >= POLL_ATTEMPTS {
-                return Err("timed out waiting for certificate issuance".to_string());
+            if polls >= FINALIZE_POLL_ATTEMPTS {
+                return Err(format!(
+                    "timed out waiting for certificate issuance (last order status: {})",
+                    if status.is_empty() { "unknown" } else { status.as_str() }
+                ));
             }
             polls += 1;
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -604,17 +712,42 @@ impl AcmeSession {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            if status != last_logged {
+                self.log.info(format!(
+                    "order status for {} changed to {} (poll {}/{})",
+                    domain,
+                    if status.is_empty() { "unknown" } else { status.as_str() },
+                    polls,
+                    FINALIZE_POLL_ATTEMPTS
+                ));
+                last_logged = status.clone();
+            } else if polls % 5 == 0 {
+                self.log.info(format!(
+                    "waiting for {}: order status {} (poll {}/{})",
+                    domain,
+                    if status.is_empty() { "unknown" } else { status.as_str() },
+                    polls,
+                    FINALIZE_POLL_ATTEMPTS
+                ));
+            }
         }
         let cert_url = order_state
             .get("certificate")
             .and_then(|v| v.as_str())
             .ok_or_else(|| "order missing certificate URL".to_string())?
             .to_string();
+        self.log
+            .info(format!("order valid for {}; downloading certificate", domain));
         let resp = self.post(&cert_url, None, false).await?;
         let cert_pem = resp.body;
         if !cert_pem.contains("-----BEGIN CERTIFICATE-----") {
             return Err("certificate download did not return PEM data".to_string());
         }
+        self.log.info(format!(
+            "certificate downloaded for {} ({} bytes)",
+            domain,
+            cert_pem.len()
+        ));
         Ok((cert_pem, key_pem))
     }
 }
@@ -767,14 +900,25 @@ async fn renew_due_certificates(state: &AppState) {
         if let Some(result) = result {
             entry.error = result.as_ref().err().cloned();
             match &result {
-                Ok(()) => tracing::info!("ACME auto-renewal succeeded for {}", domain),
-                Err(e) => tracing::warn!("ACME auto-renewal failed for {}: {}", domain, e),
+                Ok(()) => {
+                    state
+                        .acme
+                        .record_log(&domain, "info", "auto-renewal succeeded".to_string());
+                    tracing::info!("ACME auto-renewal succeeded for {}", domain)
+                }
+                Err(e) => {
+                    state
+                        .acme
+                        .record_log(&domain, "error", format!("auto-renewal failed: {e}"));
+                    tracing::warn!("ACME auto-renewal failed for {}: {}", domain, e)
+                }
             }
         }
     }
 }
 
 async fn run_issuance(state: &AcmeState, domain: &str) -> Result<(), String> {
+    let log = IssueLog { state, domain };
     let (directory_url, eab_kid, eab_hmac_key, cf_api_token) = {
         let config = state.config.read().unwrap();
         (
@@ -790,15 +934,11 @@ async fn run_issuance(state: &AcmeState, domain: &str) -> Result<(), String> {
     if cf_api_token.is_empty() {
         return Err("Cloudflare API token is not configured".to_string());
     }
-    tracing::info!(
-        "ACME: ordering certificate for {} via {}",
-        domain,
-        directory_url
-    );
+    log.info(format!("ordering certificate via {directory_url}"));
     let dns = crate::dns::DnsProvider::Cloudflare {
         api_token: cf_api_token,
     };
-    let mut session = AcmeSession::new(&directory_url, eab_kid, eab_hmac_key).await?;
+    let mut session = AcmeSession::new(&directory_url, eab_kid, eab_hmac_key, log).await?;
     session.ensure_account().await?;
     let order = session.new_order(domain).await?;
     for authz_url in &order.authorizations {
@@ -1064,6 +1204,7 @@ pub async fn delete_domain(
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
     }
     state.acme.status.write().unwrap().remove(&removed);
+    state.acme.clear_logs(&removed);
     let dir = format!("{CERTS_DIR}/{}", cert_dir_name(&removed));
     if let Err(e) = fs::remove_dir_all(&dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -1107,8 +1248,49 @@ pub async fn issue_cert(
         entry.error = result.as_ref().err().cloned();
     }
     match &result {
-        Ok(()) => tracing::info!("ACME certificate issued for {}", domain),
-        Err(e) => tracing::warn!("ACME issuance failed for {}: {}", domain, e),
+        Ok(()) => {
+            state
+                .acme
+                .record_log(&domain, "info", "certificate issued".to_string());
+            tracing::info!("ACME certificate issued for {}", domain)
+        }
+        Err(e) => {
+            state
+                .acme
+                .record_log(&domain, "error", format!("issuance failed: {e}"));
+            tracing::warn!("ACME issuance failed for {}: {}", domain, e)
+        }
     }
     (StatusCode::OK, Json(build_response(&state.acme))).into_response()
+}
+
+fn domain_exists(state: &AcmeState, domain: &str) -> bool {
+    state
+        .config
+        .read()
+        .unwrap()
+        .domains
+        .iter()
+        .any(|d| d == domain)
+}
+
+pub async fn list_domain_logs(
+    State(state): State<AppState>,
+    Path(domain): Path<String>,
+) -> Response<Body> {
+    if !domain_exists(&state.acme, &domain) {
+        return api_error(StatusCode::NOT_FOUND, "domain_not_found");
+    }
+    Json(state.acme.list_logs(&domain)).into_response()
+}
+
+pub async fn clear_domain_logs(
+    State(state): State<AppState>,
+    Path(domain): Path<String>,
+) -> Response<Body> {
+    if !domain_exists(&state.acme, &domain) {
+        return api_error(StatusCode::NOT_FOUND, "domain_not_found");
+    }
+    state.acme.clear_logs(&domain);
+    StatusCode::NO_CONTENT.into_response()
 }

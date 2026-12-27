@@ -73,6 +73,10 @@ async fn main() {
         .route("/api/certs/domains", post(acme::add_domain))
         .route("/api/certs/domains/:domain", delete(acme::delete_domain))
         .route("/api/certs/domains/:domain/issue", post(acme::issue_cert))
+        .route(
+            "/api/certs/domains/:domain/logs",
+            get(acme::list_domain_logs).delete(acme::clear_domain_logs),
+        )
         .layer(from_fn_with_state(state.clone(), auth::require_auth));
 
     let app = Router::new()

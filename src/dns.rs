@@ -58,26 +58,25 @@ impl DnsProvider {
 }
 
 /// Checks TXT records through Cloudflare's public DNS-over-HTTPS endpoint.
-async fn txt_record_visible(record_name: &str, expected: &str) -> bool {
+async fn txt_record_visible(record_name: &str, expected: &str) -> Result<bool, String> {
     let url = format!("https://cloudflare-dns.com/dns-query?name={record_name}&type=TXT");
-    let resp = match http_client()
+    let resp = http_client()
         .get(&url)
         .header("accept", "application/dns-json")
         .send()
         .await
-    {
-        Ok(resp) => resp,
-        Err(_) => return false,
-    };
-    let body = match resp.text().await {
-        Ok(body) => body,
-        Err(_) => return false,
-    };
-    let value: Value = match serde_json::from_str(&body) {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    value
+        .map_err(|e| format!("DoH request failed: {e}"))?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed to read DoH response: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("DoH returned HTTP {}", status.as_u16()));
+    }
+    let value: Value =
+        serde_json::from_str(&body).map_err(|e| format!("invalid DoH JSON: {e}"))?;
+    Ok(value
         .get("Answer")
         .and_then(|a| a.as_array())
         .map(|answers| {
@@ -88,15 +87,43 @@ async fn txt_record_visible(record_name: &str, expected: &str) -> bool {
                     .unwrap_or(false)
             })
         })
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
-/// Waits until the TXT record is visible through public DNS resolvers.
-pub async fn wait_for_txt(record_name: &str, expected: &str) -> Result<(), String> {
-    for _ in 0..POLL_ATTEMPTS {
+/// Waits until the TXT record is visible through public DNS resolvers, reporting
+/// each attempt through `log(level, message)`.
+pub async fn wait_for_txt(
+    record_name: &str,
+    expected: &str,
+    mut log: impl FnMut(&str, String),
+) -> Result<(), String> {
+    for attempt in 1..=POLL_ATTEMPTS {
         tokio::time::sleep(POLL_INTERVAL).await;
-        if txt_record_visible(record_name, expected).await {
-            return Ok(());
+        match txt_record_visible(record_name, expected).await {
+            Ok(true) => {
+                log(
+                    "info",
+                    format!(
+                        "TXT record {} visible (attempt {}/{})",
+                        record_name, attempt, POLL_ATTEMPTS
+                    ),
+                );
+                return Ok(());
+            }
+            Ok(false) => log(
+                "info",
+                format!(
+                    "waiting for TXT record {} to propagate (attempt {}/{})",
+                    record_name, attempt, POLL_ATTEMPTS
+                ),
+            ),
+            Err(e) => log(
+                "warn",
+                format!(
+                    "TXT check for {} failed (attempt {}/{}): {}",
+                    record_name, attempt, POLL_ATTEMPTS, e
+                ),
+            ),
         }
     }
     Err(format!(

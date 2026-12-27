@@ -21,6 +21,13 @@ struct DomainView {
     error: Option<String>,
 }
 
+#[derive(Clone, Deserialize)]
+struct AcmeLog {
+    time: String,
+    level: String,
+    message: String,
+}
+
 #[derive(Deserialize)]
 struct ApiError {
     error: String,
@@ -87,6 +94,12 @@ pub fn CertsPage() -> impl IntoView {
     let domain_msg = RwSignal::new(None::<(&'static str, bool)>);
     let issuing = RwSignal::new(None::<String>);
 
+    // Per-domain issuance logs (hover preview + modal).
+    let log_open = RwSignal::new(None::<String>);
+    let log_preview = RwSignal::new(None::<String>);
+    let log_entries = RwSignal::new(Vec::<AcmeLog>::new());
+    let log_error = RwSignal::new(None::<&'static str>);
+
     // Load ACME settings and certificate domains on mount.
     Effect::new(move |_| {
         spawn_local(async move {
@@ -99,11 +112,95 @@ pub fn CertsPage() -> impl IntoView {
         });
     });
 
+    let load_logs = move |domain: String| {
+        log_entries.set(Vec::new());
+        log_error.set(None);
+        let target = domain.clone();
+        spawn_local(async move {
+            let is_current = || {
+                log_open.get().as_deref() == Some(target.as_str())
+                    || log_preview.get().as_deref() == Some(target.as_str())
+            };
+            match Request::get(&format!("/api/certs/domains/{}/logs", target))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.ok() => match resp.json::<Vec<AcmeLog>>().await {
+                    Ok(list) => {
+                        if is_current() {
+                            log_entries.set(list);
+                        }
+                    }
+                    Err(_) => {
+                        if is_current() {
+                            log_error.set(Some("logs_load_failed"));
+                        }
+                    }
+                },
+                Ok(resp) => {
+                    if is_current() {
+                        let key = match resp.json::<ApiError>().await {
+                            Ok(err) => error_key(&err.error),
+                            Err(_) => "logs_load_failed",
+                        };
+                        log_error.set(Some(key));
+                    }
+                }
+                Err(_) => {
+                    if is_current() {
+                        log_error.set(Some("logs_load_failed"));
+                    }
+                }
+            }
+        });
+    };
+
+    let toggle_logs = move |domain: String| {
+        log_preview.set(None);
+        log_open.set(Some(domain.clone()));
+        load_logs(domain);
+    };
+
+    let close_logs = move |_| {
+        log_open.set(None);
+        log_entries.set(Vec::new());
+        log_error.set(None);
+    };
+
+    let show_log_preview = move |domain: String| {
+        if log_open.get().is_some() {
+            return;
+        }
+        log_preview.set(Some(domain.clone()));
+        load_logs(domain);
+    };
+
+    let hide_log_preview = move |domain: String| {
+        if log_preview.get().as_deref() == Some(domain.as_str()) {
+            log_preview.set(None);
+        }
+    };
+
+    let clear_logs = move |domain: String| {
+        spawn_local(async move {
+            if let Ok(resp) = Request::delete(&format!("/api/certs/domains/{}/logs", domain))
+                .send()
+                .await
+            {
+                if resp.ok() {
+                    log_entries.set(Vec::new());
+                    log_error.set(None);
+                }
+            }
+        });
+    };
+
     let issue_domain = {
         let data = data;
         let issuing = issuing;
         move |domain: String| {
             issuing.set(Some(domain.clone()));
+            let log_domain = domain.clone();
             spawn_local(async move {
                 if let Ok(resp) = Request::post(&format!(
                         "/api/certs/domains/{}/issue",
@@ -118,6 +215,11 @@ pub fn CertsPage() -> impl IntoView {
                         }
                     }
                 }
+                if log_open.get().as_deref() == Some(log_domain.as_str())
+                    || log_preview.get().as_deref() == Some(log_domain.as_str())
+                {
+                    load_logs(log_domain);
+                }
                 issuing.set(None);
             });
         }
@@ -126,6 +228,7 @@ pub fn CertsPage() -> impl IntoView {
     let delete_domain = {
         let data = data;
         move |domain: String| {
+            let log_domain = domain.clone();
             spawn_local(async move {
                 if let Ok(resp) = Request::delete(&format!(
                         "/api/certs/domains/{}",
@@ -135,6 +238,14 @@ pub fn CertsPage() -> impl IntoView {
                     .await
                 {
                     if resp.ok() {
+                        if log_open.get().as_deref() == Some(log_domain.as_str()) {
+                            log_open.set(None);
+                            log_entries.set(Vec::new());
+                            log_error.set(None);
+                        }
+                        if log_preview.get().as_deref() == Some(log_domain.as_str()) {
+                            log_preview.set(None);
+                        }
                         if let Ok(info) = resp.json::<CertsResponse>().await {
                             data.set(Some(info));
                         }
@@ -359,6 +470,16 @@ pub fn CertsPage() -> impl IntoView {
                                         let name = domain_name.clone();
                                         move |_| delete_domain(name.clone())
                                     };
+                                    let log_toggle_domain = domain_name.clone();
+                                    let toggle_log_handler = move |_| toggle_logs(log_toggle_domain.clone());
+                                    let preview_enter_domain = domain_name.clone();
+                                    let preview_enter_handler = move |_| show_log_preview(preview_enter_domain.clone());
+                                    let preview_leave_domain = domain_name.clone();
+                                    let preview_leave_handler = move |_| hide_log_preview(preview_leave_domain.clone());
+                                    let preview_check_domain = domain_name.clone();
+                                    let log_preview_check = move || {
+                                        log_preview.get().as_deref() == Some(preview_check_domain.as_str())
+                                    };
                                     let busy_name_disabled = domain_name.clone();
                                     let disabled = move || {
                                         issuing.get().as_deref() == Some(busy_name_disabled.as_str())
@@ -389,6 +510,49 @@ pub fn CertsPage() -> impl IntoView {
                                                     {move || format!("{}: {}", i18n.t("cert_expires_at"), expires.clone())}
                                                 </span>
                                                 <div class="cert-actions">
+                                                    <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
+                                                        <button class="btn-secondary" on:click=toggle_log_handler>
+                                                            {move || i18n.t("logs_btn")}
+                                                        </button>
+                                                        {move || if log_preview_check() {
+                                                            view! {
+                                                                <div class="log-preview">
+                                                                    <div class="log-preview-title">{move || i18n.t("cert_logs_title")}</div>
+                                                                    {move || match log_error.get() {
+                                                                        Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                                                        None => view! {}.into_any(),
+                                                                    }}
+                                                                    {move || {
+                                                                        let entries = log_entries.get();
+                                                                        if entries.is_empty() {
+                                                                            view! { <div class="rule-empty">{move || i18n.t("no_cert_logs")}</div> }.into_any()
+                                                                        } else {
+                                                                            view! {
+                                                                                <div class="log-list log-preview-list">
+                                                                                    {entries.into_iter().take(5).map(|l| {
+                                                                                        let row_class = match l.level.as_str() {
+                                                                                            "warn" => "acme-log-row acme-log-warn",
+                                                                                            "error" => "acme-log-row acme-log-error",
+                                                                                            _ => "acme-log-row",
+                                                                                        };
+                                                                                        view! {
+                                                                                            <div class=row_class>
+                                                                                                <span class="log-time">{l.time}</span>
+                                                                                                <span class="acme-log-message">{l.message}</span>
+                                                                                            </div>
+                                                                                        }
+                                                                                    }).collect::<Vec<_>>()}
+                                                                                </div>
+                                                                            }.into_any()
+                                                                        }
+                                                                    }}
+                                                                    <div class="log-preview-hint">{move || i18n.t("logs_preview_hint")}</div>
+                                                                </div>
+                                                            }.into_any()
+                                                        } else {
+                                                            view! {}.into_any()
+                                                        }}
+                                                    </div>
                                                     <button
                                                         class="btn-primary"
                                                         prop:disabled=move || backend_issuing || disabled()
@@ -411,5 +575,66 @@ pub fn CertsPage() -> impl IntoView {
                 }
             }}
         </div>
+
+        {move || {
+            let Some(domain_name) = log_open.get() else {
+                return view! {}.into_any();
+            };
+            let refresh_domain = domain_name.clone();
+            let refresh_handler = move |_| load_logs(refresh_domain.clone());
+            let clear_domain = domain_name.clone();
+            let clear_handler = move |_| clear_logs(clear_domain.clone());
+            view! {
+                <div class="log-modal-overlay" on:click=close_logs.clone()>
+                    <div class="log-modal" on:click=|ev| ev.stop_propagation()>
+                        <div class="log-modal-header">
+                            <div class="log-modal-title">
+                                <span>{move || i18n.t("cert_logs_title")}</span>
+                                <span class="log-modal-target">{domain_name.clone()}</span>
+                            </div>
+                            <div class="rule-logs-actions">
+                                <button class="btn-secondary" on:click=refresh_handler>
+                                    {move || i18n.t("refresh_btn")}
+                                </button>
+                                <button class="btn-secondary" on:click=clear_handler>
+                                    {move || i18n.t("clear_btn")}
+                                </button>
+                                <button class="btn-secondary" on:click=close_logs>
+                                    {move || i18n.t("close_btn")}
+                                </button>
+                            </div>
+                        </div>
+                        {move || match log_error.get() {
+                            Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                            None => view! {}.into_any(),
+                        }}
+                        {move || {
+                            let entries = log_entries.get();
+                            if entries.is_empty() {
+                                view! { <div class="rule-empty">{move || i18n.t("no_cert_logs")}</div> }.into_any()
+                            } else {
+                                view! {
+                                    <div class="log-list log-modal-list">
+                                        {entries.into_iter().map(|l| {
+                                            let row_class = match l.level.as_str() {
+                                                "warn" => "acme-log-row acme-log-warn",
+                                                "error" => "acme-log-row acme-log-error",
+                                                _ => "acme-log-row",
+                                            };
+                                            view! {
+                                                <div class=row_class>
+                                                    <span class="log-time">{l.time}</span>
+                                                    <span class="acme-log-message">{l.message}</span>
+                                                </div>
+                                            }
+                                        }).collect::<Vec<_>>()}
+                                    </div>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+                </div>
+            }.into_any()
+        }}
     }
 }
