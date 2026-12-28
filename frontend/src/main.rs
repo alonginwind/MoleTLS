@@ -1,3 +1,4 @@
+mod about;
 mod auth;
 mod certs;
 mod i18n;
@@ -8,6 +9,7 @@ mod sidebar;
 mod status;
 mod tunnels;
 
+use about::AboutPage;
 use auth::{Auth, LoginPage};
 use certs::CertsPage;
 use i18n::{I18n, Locale};
@@ -48,6 +50,7 @@ fn App() -> impl IntoView {
                             "tunnels" => view! { <TunnelsPage /> }.into_any(),
                             "certs" => view! { <CertsPage /> }.into_any(),
                             "settings" => view! { <SettingsPage /> }.into_any(),
+                            "about" => view! { <AboutPage /> }.into_any(),
                             _ => view! {}.into_any(),
                         }}
                     </div>

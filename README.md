@@ -20,6 +20,7 @@
 - Query string preservation
 - Connection pooling (reuse HTTP client)
 - Embedded WASM frontend (single binary deployment)
+- About page showing the running version and self-update (upload a new mole-tls binary to replace and restart itself)
 - i18n support (Chinese / English)
 
 ## Quick Start
@@ -173,6 +174,17 @@ Example: updating a Cloudflare Page Rule redirect port directly via the API:
 This only updates the redirect port; updating a DNS `A` record (DDNS) for the target hostname
 is a separate Cloudflare API call and can be handled by a Cloudflare Worker webhook instead.
 
+### Self-update
+
+Open the 关于 (About) page to see the running version and update MoleTLS in place. Choose a
+new `mole-tls` executable and click "上传并更新": the server verifies the upload is a valid
+ELF executable matching the current binary's class, endianness and machine, atomically replaces
+the running executable (same directory, preserving permissions) and restarts itself in place
+with the same arguments, working directory and environment. The browser reloads shortly after;
+existing login sessions are invalidated by the restart. Uploads are limited to 64 MiB and the
+process needs write permission on the directory containing the executable. The upload is
+protected by the same admin authentication as the rest of `/api/*`.
+
 ### ACME certificates
 
 Open the 证书管理 (Certificates) page to configure the ACME directory URL, optional EAB
@@ -309,6 +321,16 @@ curl -u admin:newsecret -X POST http://localhost:7999/api/certs/domains/kk.test.
 
 # Delete a certificate domain and its stored certificate
 curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
+
+# Current version
+curl -u admin:newsecret http://localhost:7999/api/version
+# {"version":"0.1.0"}
+
+# Self-update: upload a new mole-tls binary (raw request body; server replaces itself and restarts)
+curl -u admin:newsecret -X POST http://localhost:7999/api/update \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @target/release/mole-tls
+# {"status":"restarting"}
 ```
 
 ## Tech Stack
@@ -365,6 +387,7 @@ MoleTLS/
 │   ├── logs.rs         # Per-rule in-memory connection logs
 │   ├── services.rs     # /api/services handlers
 │   ├── status.rs       # /api/status handler
+│   ├── update.rs       # /api/version and self-update (/api/update) + restart
 │   └── assets.rs       # Embedded frontend serving
 ├── frontend/
 │   ├── Cargo.toml      # Frontend dependencies
@@ -378,6 +401,7 @@ MoleTLS/
 │       ├── tunnels.rs  # STUN NAT traversal page
 │       ├── certs.rs    # ACME certificate management page
 │       ├── settings.rs # Settings page
+│       ├── about.rs    # About page (version + self-update)
 │       ├── status.rs   # Status page
 │       ├── i18n.rs     # i18n loader
 │       └── lang/
@@ -404,6 +428,8 @@ Single Binary (mole-tls)
 │   ├── POST   /api/logout       → Revoke session and clear cookie
 │   ├── GET    /api/session      → Check whether the session cookie is valid
 │   ├── GET    /api/status       → Server status
+│   ├── GET    /api/version      → Running version
+│   ├── POST   /api/update       → Upload a new executable, replace and restart
 │   ├── GET    /api/services     → List web services (grouped rules)
 │   ├── POST   /api/services     → Add web service
 │   ├── POST   /api/services/:name/settings → Update port/TLS/suffix/default action

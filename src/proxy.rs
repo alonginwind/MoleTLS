@@ -69,6 +69,8 @@ pub struct AppState {
     pub stun: Arc<StunState>,
     pub logs: Arc<LogStore>,
     pub admin_bind: std::net::SocketAddr,
+    pub restart: Arc<crate::update::RestartState>,
+    pub updating: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Returns the effective domain for `rule` inside `group`: `{host}.{suffix}`,
@@ -209,6 +211,8 @@ impl AppState {
             stun: Arc::new(StunState::new()),
             logs: Arc::new(LogStore::new()),
             admin_bind: crate::status::admin_bind_addr(),
+            restart: Arc::new(crate::update::RestartState::default()),
+            updating: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 }

@@ -11,10 +11,11 @@ mod status;
 mod stun;
 mod storage;
 mod tls;
+mod update;
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderValue, Response, StatusCode},
     middleware::{from_fn, from_fn_with_state, Next},
     response::IntoResponse,
@@ -51,6 +52,12 @@ async fn main() {
 
     let api_routes = Router::new()
         .route("/api/status", get(status::status))
+        .route("/api/version", get(update::version))
+        .route(
+            "/api/update",
+            post(update::upload_update)
+                .layer(DefaultBodyLimit::max(update::MAX_UPDATE_SIZE)),
+        )
         .route("/api/services", get(services::list_services).post(services::add_service))
         .route("/api/services/:name", delete(services::delete_service))
         .route(
@@ -111,20 +118,34 @@ async fn main() {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(shutdown_signal(state.restart.clone()))
     .await
     .unwrap();
     state.stun.shutdown().await;
+    if state.restart.is_requested() {
+        tracing::info!("Restarting with updated binary");
+        if let Some(exe) = state.restart.executable() {
+            update::exec_self(&exe);
+        }
+        tracing::error!("updated executable path is unknown; exiting");
+        std::process::exit(1);
+    }
     tracing::info!("MoleTLS stopped");
 }
 
-async fn shutdown_signal() {
-    match tokio::signal::ctrl_c().await {
-        Ok(()) => tracing::info!("Ctrl+C received, shutting down"),
-        Err(e) => {
-            tracing::error!("failed to listen for Ctrl+C: {e}");
-            std::future::pending::<()>().await;
+async fn shutdown_signal(restart: std::sync::Arc<update::RestartState>) {
+    let ctrl_c = async {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => tracing::info!("Ctrl+C received, shutting down"),
+            Err(e) => {
+                tracing::error!("failed to listen for Ctrl+C: {e}");
+                std::future::pending::<()>().await;
+            }
         }
+    };
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = restart.wait() => {}
     }
 }
 
