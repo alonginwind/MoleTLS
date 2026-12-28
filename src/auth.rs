@@ -1,5 +1,6 @@
 // Admin account storage, session handling and auth for the admin API (/api/*).
 
+use crate::api::api_error;
 use crate::proxy::AppState;
 use axum::{
     body::Body,
@@ -246,10 +247,6 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
-    (status, Json(serde_json::json!({ "error": code }))).into_response()
-}
-
 impl Account {
     /// Loads the persisted account, creating the random-password admin account on first run.
     pub fn load_or_init() -> Result<Self, String> {
@@ -275,14 +272,8 @@ impl Account {
 
     /// Persists the account atomically, readable by the owner only on Unix.
     pub fn save(&self) -> std::io::Result<()> {
-        let tmp = format!("{ACCOUNT_FILE}.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, ACCOUNT_FILE)
+        let data = serde_json::to_string_pretty(self).unwrap();
+        crate::storage::write_atomic(ACCOUNT_FILE, data.as_bytes(), true)
     }
 }
 

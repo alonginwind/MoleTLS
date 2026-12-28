@@ -1,7 +1,9 @@
 // ACME (RFC 8555) certificate automation: Cloudflare DNS-01 validation, issuance and management API.
 
-use crate::logs::{format_time_local, now_millis, MAX_LOGS_PER_RULE};
+use crate::api::api_error;
+use crate::logs::{format_time_local, log_entry, LogBuffer, LogEntry};
 use crate::proxy::AppState;
+use crate::storage::write_atomic;
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -18,9 +20,9 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // All ACME state lives under certs/ (relative to the working directory).
@@ -100,15 +102,9 @@ impl AcmeConfig {
 
     pub fn save(&self) -> std::io::Result<()> {
         fs::create_dir_all(CERTS_DIR)?;
-        let tmp = format!("{CONFIG_FILE}.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        let data = serde_json::to_string_pretty(self).unwrap();
         // Contains the Cloudflare API token and EAB HMAC key: owner-only on Unix.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, CONFIG_FILE)
+        write_atomic(CONFIG_FILE, data.as_bytes(), true)
     }
 }
 
@@ -118,17 +114,10 @@ struct RuntimeStatus {
     error: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
-pub struct AcmeLog {
-    pub time: String,
-    pub level: String,
-    pub message: String,
-}
-
 pub struct AcmeState {
     config: RwLock<AcmeConfig>,
     status: RwLock<HashMap<String, RuntimeStatus>>,
-    logs: Mutex<HashMap<String, VecDeque<AcmeLog>>>,
+    logs: LogBuffer<String, LogEntry>,
     // Serialises issuance so concurrent requests don't race on the account nonce.
     issue_lock: tokio::sync::Mutex<()>,
 }
@@ -138,35 +127,24 @@ impl AcmeState {
         Self {
             config: RwLock::new(AcmeConfig::load_or_init()),
             status: RwLock::new(HashMap::new()),
-            logs: Mutex::new(HashMap::new()),
+            logs: LogBuffer::new(),
             issue_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     /// Appends a log entry for a certificate domain, evicting the oldest beyond the cap.
     pub fn record_log(&self, domain: &str, level: &str, message: String) {
-        let mut map = self.logs.lock().unwrap();
-        let list = map.entry(domain.to_string()).or_default();
-        if list.len() >= MAX_LOGS_PER_RULE {
-            list.pop_front();
-        }
-        list.push_back(AcmeLog {
-            time: format_time_local(now_millis()),
-            level: level.to_string(),
-            message,
-        });
+        self.logs
+            .push(&domain.to_string(), log_entry(level, message));
     }
 
     /// Returns a domain's log entries, newest first.
-    pub fn list_logs(&self, domain: &str) -> Vec<AcmeLog> {
-        let map = self.logs.lock().unwrap();
-        map.get(domain)
-            .map(|list| list.iter().rev().cloned().collect())
-            .unwrap_or_default()
+    pub fn list_logs(&self, domain: &str) -> Vec<LogEntry> {
+        self.logs.list(&domain.to_string())
     }
 
     pub fn clear_logs(&self, domain: &str) {
-        self.logs.lock().unwrap().remove(domain);
+        self.logs.clear(&domain.to_string());
     }
 }
 
@@ -192,27 +170,13 @@ impl IssueLog<'_> {
     }
 }
 
-fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
-    (status, Json(json!({ "error": code }))).into_response()
-}
-
 fn write_file(path: &str, data: &[u8]) -> Result<(), String> {
-    let tmp = format!("{path}.tmp");
-    fs::write(&tmp, data).map_err(|e| format!("failed to write {path}: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("failed to save {path}: {e}"))
+    write_atomic(path, data, false).map_err(|e| format!("failed to write {path}: {e}"))
 }
 
 /// Atomically writes a secret file, readable by the owner only on Unix.
 fn write_private_file(path: &str, data: &[u8]) -> Result<(), String> {
-    let tmp = format!("{path}.tmp");
-    fs::write(&tmp, data).map_err(|e| format!("failed to write {path}: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("failed to set permissions on {path}: {e}"))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("failed to save {path}: {e}"))
+    write_atomic(path, data, true).map_err(|e| format!("failed to save {path}: {e}"))
 }
 
 /// P-256 account key used to sign JWS requests.

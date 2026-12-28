@@ -1,5 +1,6 @@
 // Admin API handlers for managing grouped web services (/api/services).
 
+use crate::api::api_error;
 use crate::logs::DEFAULT_RULE_KEY;
 use crate::proxy::{rule_domain, save_proxies, AppState, ProxyGroup, ProxyRule};
 use crate::status::LISTEN_PORT;
@@ -19,10 +20,6 @@ pub struct ServiceSettings {
     pub domain_suffix: String,
     pub default_action: String,
     pub default_target: String,
-}
-
-fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
-    (status, Json(serde_json::json!({ "error": code }))).into_response()
 }
 
 fn validation_error(code: &'static str) -> Response<Body> {

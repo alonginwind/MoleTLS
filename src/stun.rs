@@ -11,9 +11,11 @@
 //   4. re-checks the mapped address periodically.
 // The listener and all outbound sockets share the local port via SO_REUSEPORT.
 
-use crate::logs::{format_time_local, now_millis, MAX_LOGS_PER_RULE};
+use crate::api::api_error;
+use crate::logs::{log_entry, LogBuffer, LogEntry};
 use crate::proxy::AppState;
 use crate::status::LISTEN_PORT;
+use crate::storage::write_atomic;
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -22,7 +24,7 @@ use axum::{
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
@@ -108,32 +110,9 @@ struct TunnelRuntime {
     error: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
-pub struct StunLog {
-    pub time: String,
-    pub level: String,
-    pub message: String,
-}
-
-type LogMap = Arc<Mutex<HashMap<String, VecDeque<StunLog>>>>;
-
-fn record_log(logs: &LogMap, tunnel: &str, level: &str, message: String) {
-    let mut map = logs.lock().unwrap();
-    let list = map.entry(tunnel.to_string()).or_default();
-    if list.len() >= MAX_LOGS_PER_RULE {
-        list.pop_front();
-    }
-    list.push_back(StunLog {
-        time: format_time_local(now_millis()),
-        level: level.to_string(),
-        message,
-    });
-}
-
-/// Per-tunnel log sink: mirrors messages to tracing and the in-memory store.
 #[derive(Clone)]
 struct TunnelLog {
-    logs: LogMap,
+    logs: Arc<LogBuffer<String, LogEntry>>,
     name: String,
 }
 
@@ -144,7 +123,7 @@ impl TunnelLog {
             "error" => tracing::error!("STUN tunnel {}: {}", self.name, message),
             _ => tracing::info!("STUN tunnel {}: {}", self.name, message),
         }
-        record_log(&self.logs, &self.name, level, message);
+        self.logs.push(&self.name, log_entry(level, message));
     }
 
     fn info(&self, message: impl Into<String>) {
@@ -168,7 +147,7 @@ struct RuleTasks {
 pub struct StunState {
     tunnels: RwLock<Vec<StunTunnel>>,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
-    logs: LogMap,
+    logs: Arc<LogBuffer<String, LogEntry>>,
     tasks: Mutex<HashMap<String, RuleTasks>>,
 }
 
@@ -182,7 +161,7 @@ impl StunState {
         Self {
             tunnels: RwLock::new(tunnels),
             runtime: Arc::new(RwLock::new(runtime)),
-            logs: Arc::new(Mutex::new(HashMap::new())),
+            logs: Arc::new(LogBuffer::new()),
             tasks: Mutex::new(HashMap::new()),
         }
     }
@@ -226,15 +205,12 @@ impl StunState {
         }
     }
 
-    fn list_logs(&self, name: &str) -> Vec<StunLog> {
-        let map = self.logs.lock().unwrap();
-        map.get(name)
-            .map(|list| list.iter().rev().cloned().collect())
-            .unwrap_or_default()
+    fn list_logs(&self, name: &str) -> Vec<LogEntry> {
+        self.logs.list(&name.to_string())
     }
 
     fn clear_logs(&self, name: &str) {
-        self.logs.lock().unwrap().remove(name);
+        self.logs.clear(&name.to_string());
     }
 
     /// Stops all tunnel tasks and waits for them so active sessions can close
@@ -386,7 +362,7 @@ impl StunState {
             tasks.supervisor.abort();
         }
         self.runtime.write().unwrap().remove(name);
-        self.logs.lock().unwrap().remove(name);
+        self.logs.clear(&name.to_string());
         Ok(())
     }
 }
@@ -487,18 +463,8 @@ fn load_tunnels() -> Vec<StunTunnel> {
 }
 
 fn save_tunnels(tunnels: &[StunTunnel]) -> std::io::Result<()> {
-    let tmp = format!("{TUNNELS_FILE}.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(tunnels).unwrap())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(&tmp, TUNNELS_FILE)
-}
-
-fn api_error(status: StatusCode, code: &'static str) -> Response<Body> {
-    (status, Json(serde_json::json!({ "error": code }))).into_response()
+    let data = serde_json::to_string_pretty(tunnels).unwrap();
+    write_atomic(TUNNELS_FILE, data.as_bytes(), true)
 }
 
 pub async fn list_tunnels(State(state): State<AppState>) -> Json<Vec<TunnelView>> {
@@ -566,7 +532,7 @@ pub async fn clear_tunnel_logs(
 fn start_rule(
     tunnel: StunTunnel,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
-    logs: LogMap,
+    logs: Arc<LogBuffer<String, LogEntry>>,
 ) -> Result<RuleTasks, String> {
     let tunnel = Arc::new(tunnel);
     let log = TunnelLog {

@@ -1,12 +1,13 @@
-// In-memory connection logs per web-service sub-rule.
+// In-memory log storage shared by connection, ACME and STUN logs.
 
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Maximum number of log entries kept per rule (oldest evicted first).
-pub const MAX_LOGS_PER_RULE: usize = 1000;
+/// Maximum number of log entries kept per key (oldest evicted first).
+pub const MAX_LOG_ENTRIES: usize = 1000;
 
 /// Rule key used for requests that matched no sub-rule and got the default action.
 pub const DEFAULT_RULE_KEY: &str = "";
@@ -24,9 +25,71 @@ pub struct ConnectionLog {
     pub note: String,
 }
 
+/// Level-tagged message entry used by ACME and STUN logs.
+#[derive(Clone, Serialize)]
+pub struct LogEntry {
+    pub time: String,
+    pub level: String,
+    pub message: String,
+}
+
+pub fn log_entry(level: &str, message: String) -> LogEntry {
+    LogEntry {
+        time: format_time_local(now_millis()),
+        level: level.to_string(),
+        message,
+    }
+}
+
+/// Bounded in-memory log buffer keyed by `K`, keeping the newest
+/// `MAX_LOG_ENTRIES` entries per key.
+pub struct LogBuffer<K, T> {
+    entries: Mutex<HashMap<K, VecDeque<T>>>,
+}
+
+impl<K, T> Default for LogBuffer<K, T> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Clone, T: Clone> LogBuffer<K, T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends an entry for `key`, evicting the oldest beyond the cap.
+    pub fn push(&self, key: &K, entry: T) {
+        let mut map = self.entries.lock().unwrap();
+        let list = map.entry(key.clone()).or_default();
+        if list.len() >= MAX_LOG_ENTRIES {
+            list.pop_front();
+        }
+        list.push_back(entry);
+    }
+
+    /// Returns a key's entries, newest first.
+    pub fn list(&self, key: &K) -> Vec<T> {
+        let map = self.entries.lock().unwrap();
+        map.get(key)
+            .map(|list| list.iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear(&self, key: &K) {
+        self.entries.lock().unwrap().remove(key);
+    }
+
+    pub fn retain_keys(&self, mut keep: impl FnMut(&K) -> bool) {
+        self.entries.lock().unwrap().retain(|k, _| keep(k));
+    }
+}
+
 #[derive(Default)]
 pub struct LogStore {
-    entries: Mutex<HashMap<(String, String), VecDeque<ConnectionLog>>>,
+    entries: LogBuffer<(String, String), ConnectionLog>,
 }
 
 impl LogStore {
@@ -36,36 +99,23 @@ impl LogStore {
 
     /// Appends a log entry for a rule, evicting the oldest beyond the cap.
     pub fn record(&self, service: &str, rule: &str, log: ConnectionLog) {
-        let mut map = self.entries.lock().unwrap();
-        let list = map
-            .entry((service.to_string(), rule.to_string()))
-            .or_default();
-        if list.len() >= MAX_LOGS_PER_RULE {
-            list.pop_front();
-        }
-        list.push_back(log);
+        self.entries
+            .push(&(service.to_string(), rule.to_string()), log);
     }
 
     /// Returns a rule's entries, newest first.
     pub fn list(&self, service: &str, rule: &str) -> Vec<ConnectionLog> {
-        let map = self.entries.lock().unwrap();
-        map.get(&(service.to_string(), rule.to_string()))
-            .map(|list| list.iter().rev().cloned().collect())
-            .unwrap_or_default()
+        self.entries
+            .list(&(service.to_string(), rule.to_string()))
     }
 
     pub fn clear(&self, service: &str, rule: &str) {
         self.entries
-            .lock()
-            .unwrap()
-            .remove(&(service.to_string(), rule.to_string()));
+            .clear(&(service.to_string(), rule.to_string()));
     }
 
     pub fn remove_service(&self, service: &str) {
-        self.entries
-            .lock()
-            .unwrap()
-            .retain(|(s, _), _| s != service);
+        self.entries.retain_keys(|(s, _)| s != service);
     }
 }
 

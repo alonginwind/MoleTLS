@@ -1,4 +1,5 @@
 mod acme;
+mod api;
 mod assets;
 mod auth;
 mod dns;
@@ -8,6 +9,7 @@ mod proxy;
 mod services;
 mod status;
 mod stun;
+mod storage;
 mod tls;
 
 use axum::{
