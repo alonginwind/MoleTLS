@@ -1251,3 +1251,44 @@ pub async fn clear_domain_logs(
     state.acme.clear_logs(&domain);
     StatusCode::NO_CONTENT.into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_domain_accepts_and_lowercases() {
+        assert_eq!(
+            normalize_domain(" Example.COM. "),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            normalize_domain("*.Example.com"),
+            Some("*.example.com".to_string())
+        );
+        assert_eq!(
+            normalize_domain("a-b.example.com"),
+            Some("a-b.example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_domain_rejects_invalid_names() {
+        assert_eq!(normalize_domain(""), None);
+        assert_eq!(normalize_domain("localhost"), None);
+        assert_eq!(normalize_domain("*.com"), None);
+        assert_eq!(normalize_domain("a.*.example.com"), None);
+        assert_eq!(normalize_domain("a..example.com"), None);
+        assert_eq!(normalize_domain("-bad.example.com"), None);
+        assert_eq!(normalize_domain("bad-.example.com"), None);
+        assert_eq!(normalize_domain("foo_bar.example.com"), None);
+        let too_long = format!("{}.com", "a".repeat(64));
+        assert_eq!(normalize_domain(&too_long), None);
+    }
+
+    #[test]
+    fn cert_dir_name_encodes_wildcard_prefix() {
+        assert_eq!(cert_dir_name("*.example.com"), "_.example.com");
+        assert_eq!(cert_dir_name("example.com"), "example.com");
+    }
+}

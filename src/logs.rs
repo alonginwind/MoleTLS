@@ -168,3 +168,38 @@ pub fn format_time_utc(epoch_ms: u64) -> String {
         year, month, day, hour, minute, second
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_time_utc_formats_known_timestamps() {
+        assert_eq!(format_time_utc(0), "1970-01-01 00:00:00");
+        assert_eq!(format_time_utc(1_000), "1970-01-01 00:00:01");
+        assert_eq!(format_time_utc(1_700_000_000_000), "2023-11-14 22:13:20");
+        assert_eq!(format_time_utc(1_709_164_800_000), "2024-02-29 00:00:00");
+    }
+
+    #[test]
+    fn format_time_local_keeps_datetime_shape() {
+        let formatted = format_time_local(0);
+        assert_eq!(formatted.len(), 19);
+        assert_eq!(&formatted[4..5], "-");
+        assert_eq!(&formatted[7..8], "-");
+        assert_eq!(&formatted[10..11], " ");
+        assert_eq!(&formatted[13..14], ":");
+        assert_eq!(&formatted[16..17], ":");
+        let digits = |range: std::ops::Range<usize>| {
+            formatted.as_bytes()[range]
+                .iter()
+                .all(|b| b.is_ascii_digit())
+        };
+        assert!(digits(0..4));
+        assert!(digits(5..7));
+        assert!(digits(8..10));
+        assert!(digits(11..13));
+        assert!(digits(14..16));
+        assert!(digits(17..19));
+    }
+}

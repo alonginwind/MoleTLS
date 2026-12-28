@@ -1126,3 +1126,160 @@ fn set_error(runtime: &Arc<RwLock<HashMap<String, TunnelRuntime>>>, name: &str, 
     entry.public_addr = None;
     entry.error = Some(error);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tunnel() -> StunTunnel {
+        StunTunnel {
+            name: "home tunnel".to_string(),
+            listen_port: 8448,
+            target_host: "127.0.0.1".to_string(),
+            target_port: 9000,
+            stun_server: "stun.example.com:3478".to_string(),
+            keepalive_server: "keepalive.example.com:80".to_string(),
+            forward: true,
+            webhook_url: String::new(),
+            webhook_method: String::new(),
+            webhook_headers: String::new(),
+            webhook_body: String::new(),
+            webhook_success: String::new(),
+        }
+    }
+
+    fn xor_mapped_attr(port: u16, ip: [u8; 4]) -> Vec<u8> {
+        let port = port ^ 0x2112;
+        let raw_ip = u32::from_be_bytes(ip) ^ 0x2112_A442;
+        let mut attr = vec![0x00, 0x20, 0x00, 0x08, 0x00, 0x01];
+        attr.extend_from_slice(&port.to_be_bytes());
+        attr.extend_from_slice(&raw_ip.to_be_bytes());
+        attr
+    }
+
+    #[test]
+    fn parse_mapped_address_decodes_xor_and_plain_attributes() {
+        let xor = xor_mapped_attr(32853, [192, 0, 2, 1]);
+        assert_eq!(
+            parse_mapped_address(&xor),
+            Ok("192.0.2.1:32853".parse::<SocketAddr>().unwrap())
+        );
+
+        let plain = [0x00, 0x01, 0x00, 0x08, 0x00, 0x01, 0x1f, 0x90, 10, 0, 0, 1];
+        assert_eq!(
+            parse_mapped_address(&plain),
+            Ok(SocketAddr::from(([10, 0, 0, 1], 8080)))
+        );
+    }
+
+    #[test]
+    fn parse_mapped_address_skips_padded_attributes() {
+        let mut body = vec![0x00, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5, 0, 0, 0];
+        body.extend_from_slice(&xor_mapped_attr(32853, [192, 0, 2, 1]));
+        assert_eq!(
+            parse_mapped_address(&body),
+            Ok(SocketAddr::from(([192, 0, 2, 1], 32853)))
+        );
+    }
+
+    #[test]
+    fn parse_mapped_address_reports_errors() {
+        assert_eq!(
+            parse_mapped_address(&[]),
+            Err("STUN response has no mapped address".to_string())
+        );
+        assert_eq!(
+            parse_mapped_address(&[0x00, 0x03, 0x00, 0x00]),
+            Err("STUN response has no mapped address".to_string())
+        );
+        assert_eq!(
+            parse_mapped_address(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0x00, 0x00]),
+            Err("truncated STUN attribute".to_string())
+        );
+        assert_eq!(
+            parse_mapped_address(&[0x00, 0x20, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00]),
+            Err("invalid mapped address attribute".to_string())
+        );
+        let mut ipv6 = vec![0x00, 0x20, 0x00, 0x14, 0x00, 0x02];
+        ipv6.extend_from_slice(&[0u8; 18]);
+        assert_eq!(
+            parse_mapped_address(&ipv6),
+            Err("STUN returned a non-IPv4 mapped address".to_string())
+        );
+    }
+
+    #[test]
+    fn expand_webhook_url_encodes_placeholders() {
+        let t = tunnel();
+        let addr = SocketAddr::from(([192, 0, 2, 1], 32853));
+        let template = "https://example.com/hook?name={name}&addr={public_addr}&ip={public_ip}&port={public_port}&listen={listen_port}&target={target_host}&target_port={target_port}";
+        assert_eq!(
+            expand_webhook_url(template, &t, addr),
+            "https://example.com/hook?name=home%20tunnel&addr=192.0.2.1%3A32853&ip=192.0.2.1&port=32853&listen=8448&target=127.0.0.1&target_port=9000"
+        );
+    }
+
+    #[test]
+    fn expand_webhook_body_substitutes_raw_values() {
+        let t = tunnel();
+        let addr = SocketAddr::from(([192, 0, 2, 1], 32853));
+        let template = "{name}|{public_addr}|{public_ip}|{public_port}|{listen_port}|{target_host}|{target_port}";
+        assert_eq!(
+            expand_webhook_body(template, &t, addr),
+            "home tunnel|192.0.2.1:32853|192.0.2.1|32853|8448|127.0.0.1|9000"
+        );
+    }
+
+    #[test]
+    fn parse_webhook_headers_reads_lines() {
+        assert_eq!(parse_webhook_headers(""), Ok(Vec::new()));
+        assert_eq!(parse_webhook_headers("  \n\n"), Ok(Vec::new()));
+        let raw = "Authorization: Bearer abc\n\nX-Custom: a:b\n  X_Trim:   value  ";
+        assert_eq!(
+            parse_webhook_headers(raw),
+            Ok(vec![
+                ("Authorization".to_string(), "Bearer abc".to_string()),
+                ("X-Custom".to_string(), "a:b".to_string()),
+                ("X_Trim".to_string(), "value".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_webhook_headers_rejects_malformed_lines() {
+        assert!(parse_webhook_headers("NoColon").is_err());
+        assert!(parse_webhook_headers(": value").is_err());
+        assert!(parse_webhook_headers("Bad Name: value").is_err());
+        assert!(parse_webhook_headers("Bad@Name: value").is_err());
+        assert!(parse_webhook_headers("X-Test: bad\u{e9}").is_err());
+        assert!(parse_webhook_headers("X-Test: a\nX-Bad: b\u{0}").is_err());
+    }
+
+    #[test]
+    fn split_host_port_parses_hosts_and_ports() {
+        assert_eq!(
+            split_host_port("example.com", 3478),
+            Ok(("example.com".to_string(), 3478))
+        );
+        assert_eq!(
+            split_host_port(" example.com:8080 ", 3478),
+            Ok(("example.com".to_string(), 8080))
+        );
+        assert_eq!(
+            split_host_port("example.com:65535", 3478),
+            Ok(("example.com".to_string(), 65535))
+        );
+    }
+
+    #[test]
+    fn split_host_port_rejects_invalid_inputs() {
+        assert!(split_host_port("", 80).is_err());
+        assert!(split_host_port("example.com/path", 80).is_err());
+        assert!(split_host_port("http://example.com", 80).is_err());
+        assert_eq!(split_host_port(":80", 80), Err("missing host".to_string()));
+        assert!(split_host_port("example.com:", 80).is_err());
+        assert!(split_host_port("example.com:0", 80).is_err());
+        assert!(split_host_port("example.com:abc", 80).is_err());
+        assert!(split_host_port("example.com:65536", 80).is_err());
+    }
+}

@@ -465,3 +465,93 @@ pub fn record_connection_event(
         },
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(suffix: &str, rules: Vec<ProxyRule>) -> ProxyGroup {
+        ProxyGroup {
+            name: "service".to_string(),
+            port: 8080,
+            tls: false,
+            domain_suffix: suffix.to_string(),
+            default_action: "close".to_string(),
+            default_target: String::new(),
+            rules,
+        }
+    }
+
+    fn rule(name: &str, host: &str) -> ProxyRule {
+        ProxyRule {
+            name: name.to_string(),
+            host: host.to_string(),
+            target_url: "http://127.0.0.1:3000".to_string(),
+        }
+    }
+
+    #[test]
+    fn rule_domain_combines_host_and_suffix() {
+        let g = group("example.com", Vec::new());
+        assert_eq!(rule_domain(&g, &rule("api", "api")), "api.example.com");
+        assert_eq!(rule_domain(&g, &rule("apex", "@")), "example.com");
+        assert_eq!(rule_domain(&g, &rule("apex", "")), "example.com");
+        assert_eq!(
+            rule_domain(&g, &rule("full", "api.example.com")),
+            "api.example.com"
+        );
+        assert_eq!(rule_domain(&g, &rule("base", "example.com")), "example.com");
+    }
+
+    #[test]
+    fn rule_domain_normalizes_case_dots_and_empty_suffix() {
+        let g = group(" .Example.COM. ", Vec::new());
+        assert_eq!(rule_domain(&g, &rule("api", " API ")), "api.example.com");
+        let bare = group("", Vec::new());
+        assert_eq!(
+            rule_domain(&bare, &rule("full", " API.Example.COM. ")),
+            "api.example.com"
+        );
+        assert_eq!(rule_domain(&bare, &rule("empty", "")), "");
+    }
+
+    #[test]
+    fn domain_matches_exact_and_wildcard() {
+        assert!(domain_matches("example.com", "example.com"));
+        assert!(domain_matches("Example.COM.", "example.com"));
+        assert!(!domain_matches("example.com", "www.example.com"));
+
+        assert!(domain_matches("*.example.com", "a.example.com"));
+        assert!(domain_matches("*.Example.com", "A.example.com."));
+        assert!(!domain_matches("*.example.com", "example.com"));
+        assert!(!domain_matches("*.example.com", "a.b.example.com"));
+        assert!(!domain_matches("*.example.com", "badexample.com"));
+        assert!(!domain_matches("*.localhost", "a.localhost"));
+        assert!(!domain_matches("*.example.com", ".example.com"));
+    }
+
+    #[test]
+    fn find_rule_prefers_exact_domain_over_wildcard() {
+        let g = group(
+            "example.com",
+            vec![rule("wildcard", "*"), rule("exact", "api")],
+        );
+        assert_eq!(
+            find_rule(&g, "api.example.com").map(|r| r.name.as_str()),
+            Some("exact")
+        );
+        assert_eq!(
+            find_rule(&g, "www.example.com").map(|r| r.name.as_str()),
+            Some("wildcard")
+        );
+        assert!(find_rule(&g, "example.com").is_none());
+        assert!(find_rule(&g, "api.other.com").is_none());
+    }
+
+    #[test]
+    fn find_rule_matches_full_host_without_suffix() {
+        let g = group("", vec![rule("site", "site.example.com")]);
+        assert!(find_rule(&g, "SITE.example.com").is_some());
+        assert!(find_rule(&g, "other.example.com").is_none());
+    }
+}

@@ -489,3 +489,60 @@ pub async fn clear_default_logs(
     state.logs.clear(&name, DEFAULT_RULE_KEY);
     StatusCode::NO_CONTENT.into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_domain_accepts_regular_and_wildcard_names() {
+        assert!(valid_domain("example.com"));
+        assert!(valid_domain("Sub.Example.COM."));
+        assert!(valid_domain("*.example.com"));
+        assert!(valid_domain("a-b.example.com"));
+    }
+
+    #[test]
+    fn valid_domain_rejects_invalid_names() {
+        assert!(!valid_domain(""));
+        assert!(!valid_domain("localhost"));
+        assert!(!valid_domain("*.com"));
+        assert!(!valid_domain("*.*.com"));
+        assert!(!valid_domain("a.*.example.com"));
+        assert!(!valid_domain("a..example.com"));
+        assert!(!valid_domain("-bad.example.com"));
+        assert!(!valid_domain("bad-.example.com"));
+        assert!(!valid_domain("foo_bar.example.com"));
+        let too_long = format!("{}.com", "a".repeat(64));
+        assert!(!valid_domain(&too_long));
+    }
+
+    #[test]
+    fn normalize_suffix_trims_dots_and_lowercases() {
+        assert_eq!(
+            normalize_suffix("  .Example.COM. "),
+            Ok("example.com".to_string())
+        );
+        assert_eq!(normalize_suffix(""), Ok(String::new()));
+        assert_eq!(normalize_suffix("..."), Ok(String::new()));
+        assert_eq!(
+            normalize_suffix("*.Example.com"),
+            Err("invalid_domain_suffix")
+        );
+        assert_eq!(
+            normalize_suffix("localhost"),
+            Err("invalid_domain_suffix")
+        );
+    }
+
+    #[test]
+    fn valid_target_url_accepts_only_http_with_host() {
+        assert!(valid_target_url("http://127.0.0.1:8080"));
+        assert!(valid_target_url("http://example.com/path?q=1"));
+        assert!(!valid_target_url(""));
+        assert!(!valid_target_url("https://example.com"));
+        assert!(!valid_target_url("ftp://example.com"));
+        assert!(!valid_target_url("http://"));
+        assert!(!valid_target_url("not a url"));
+    }
+}
