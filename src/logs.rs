@@ -76,6 +76,26 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// Formats epoch milliseconds as `YYYY-MM-DD HH:MM:SS` in the local time zone
+/// of the device running the service. Falls back to UTC if conversion fails.
+pub fn format_time_local(epoch_ms: u64) -> String {
+    let secs = (epoch_ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ptr = unsafe { libc::localtime_r(&secs, &mut tm) };
+    if ptr.is_null() {
+        return format_time_utc(epoch_ms);
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
 /// Formats epoch milliseconds as `YYYY-MM-DD HH:MM:SS` (UTC).
 pub fn format_time_utc(epoch_ms: u64) -> String {
     let secs = (epoch_ms / 1000) as i64;

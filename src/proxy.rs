@@ -383,7 +383,7 @@ pub async fn handle_on_port(
             &group.name,
             DEFAULT_RULE_KEY,
             ConnectionLog {
-                time: logs::format_time_utc(logs::now_millis()),
+                time: logs::format_time_local(logs::now_millis()),
                 client_ip: peer.to_string(),
                 method: method.to_string(),
                 host: req_host,
@@ -416,7 +416,7 @@ pub async fn handle_on_port(
         &group.name,
         &rule.name,
         ConnectionLog {
-            time: logs::format_time_utc(logs::now_millis()),
+            time: logs::format_time_local(logs::now_millis()),
             client_ip: peer.to_string(),
             method: method.to_string(),
             host: req_host,
@@ -456,7 +456,7 @@ pub fn record_connection_event(
         &group.name,
         key,
         ConnectionLog {
-            time: logs::format_time_utc(logs::now_millis()),
+            time: logs::format_time_local(logs::now_millis()),
             client_ip: peer.to_string(),
             method: method.to_string(),
             host: host.to_string(),

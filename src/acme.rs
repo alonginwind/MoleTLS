@@ -1,6 +1,6 @@
 // ACME (RFC 8555) certificate automation: Cloudflare DNS-01 validation, issuance and management API.
 
-use crate::logs::{format_time_utc, now_millis, MAX_LOGS_PER_RULE};
+use crate::logs::{format_time_local, now_millis, MAX_LOGS_PER_RULE};
 use crate::proxy::AppState;
 use axum::{
     body::Body,
@@ -151,7 +151,7 @@ impl AcmeState {
             list.pop_front();
         }
         list.push_back(AcmeLog {
-            time: format_time_utc(now_millis()),
+            time: format_time_local(now_millis()),
             level: level.to_string(),
             message,
         });
@@ -998,24 +998,9 @@ fn cert_expiry_for(domain: &str) -> Option<i64> {
     Some(cert.validity().not_after.timestamp())
 }
 
-/// Formats a Unix timestamp as `YYYY-MM-DD HH:MM UTC`.
-fn format_utc(timestamp: i64) -> String {
-    let days = timestamp.div_euclid(86_400);
-    let secs = timestamp.rem_euclid(86_400);
-    // Howard Hinnant's civil_from_days algorithm.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    let hour = secs / 3_600;
-    let minute = (secs % 3_600) / 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+/// Formats a Unix timestamp as `YYYY-MM-DD HH:MM:SS` in the local time zone.
+fn format_expiry(timestamp: i64) -> String {
+    format_time_local(timestamp.max(0) as u64 * 1000)
 }
 
 fn build_response(state: &AcmeState) -> CertsResponse {
@@ -1046,7 +1031,7 @@ fn build_response(state: &AcmeState) -> CertsResponse {
             DomainView {
                 domain: domain.clone(),
                 status,
-                expires_at: expiry.map(format_utc),
+                expires_at: expiry.map(format_expiry),
                 error,
             }
         })
