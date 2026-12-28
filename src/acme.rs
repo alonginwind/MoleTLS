@@ -1108,30 +1108,35 @@ pub async fn update_settings(
         .map(str::to_string);
     let save_result = {
         let mut config = state.acme.config.write().unwrap();
+        let mut candidate = config.clone();
         let invalid_eab = {
             let effective_eab_kid = new_eab_kid
                 .as_deref()
-                .unwrap_or(config.eab_kid.as_str());
+                .unwrap_or(candidate.eab_kid.as_str());
             let effective_eab_key = new_eab_hmac_key
                 .as_deref()
-                .unwrap_or(config.eab_hmac_key.as_str());
+                .unwrap_or(candidate.eab_hmac_key.as_str());
             effective_eab_kid.is_empty() != effective_eab_key.is_empty()
                 || (!effective_eab_key.is_empty() && decode_eab_key(effective_eab_key).is_none())
         };
         if invalid_eab {
             return api_error(StatusCode::BAD_REQUEST, "invalid_eab");
         }
-        config.directory_url = directory_url;
+        candidate.directory_url = directory_url;
         if let Some(kid) = new_eab_kid {
-            config.eab_kid = kid;
+            candidate.eab_kid = kid;
         }
         if let Some(key) = new_eab_hmac_key {
-            config.eab_hmac_key = key;
+            candidate.eab_hmac_key = key;
         }
         if let Some(token) = new_cf_api_token {
-            config.cf_api_token = token;
+            candidate.cf_api_token = token;
         }
-        config.save()
+        let result = candidate.save();
+        if result.is_ok() {
+            *config = candidate;
+        }
+        result
     };
     if let Err(e) = save_result {
         tracing::error!("failed to persist {}: {}", CONFIG_FILE, e);
