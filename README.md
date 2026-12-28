@@ -8,7 +8,7 @@
 - Web services persisted to `proxies.json` and listeners restored on startup (legacy flat entries are auto-migrated)
 - Domain-based virtual hosting (match by Host header; exact domains win over single-label wildcard sub-rules)
 - CRUD API for web services and sub-rules (`/api/services`, `/api/services/:name/settings`, `/api/services/:name/rules`)
-- Per-rule in-memory connection logs (last 100 requests with time, client IP, method, host/path, status and duration), including unmatched requests that hit the service's default action and listener-level events (every accepted TCP connection is logged immediately, plus TLS handshake failures and HTTP/HTTPS connection errors), viewable and clearable from the UI
+- Per-rule in-memory connection logs (last 1000 requests with time, client IP, method, host/path, status and duration), including unmatched requests that hit the service's default action and listener-level events (every accepted TCP connection is logged immediately, plus TLS handshake failures and HTTP/HTTPS connection errors), viewable and clearable from the UI
 - Admin login required for every management operation (HttpOnly session cookie; HTTP Basic also accepted for API clients)
 - Single admin account persisted to `account.json` with bcrypt hash, editable from the UI
 - ACME secrets stay server-side (`certs/config.json`, 0600) and are never echoed back by GET
@@ -106,7 +106,7 @@ target is not authenticated by MoleTLS itself; expose your TLS reverse proxy por
 plaintext admin port) and keep authentication in the target service. Forwarding rules whose
 target points at the local admin bind port are rejected with `tunnel_target_reserved`.
 
-Each tunnel keeps an in-memory log (last 100 entries with local time, level and message)
+Each tunnel keeps an in-memory log (last 1000 entries with local time, level and message)
 covering startup/restore failures, session setup, public address changes, keepalive/recheck
 failures, accepted forwarding connections and webhook delivery attempts; hover the 日志 button
 for a preview or click it to open, refresh or clear the full log.

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum number of log entries kept per rule (oldest evicted first).
-pub const MAX_LOGS_PER_RULE: usize = 100;
+pub const MAX_LOGS_PER_RULE: usize = 1000;
 
 /// Rule key used for requests that matched no sub-rule and got the default action.
 pub const DEFAULT_RULE_KEY: &str = "";
