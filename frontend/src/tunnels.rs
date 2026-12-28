@@ -38,6 +38,13 @@ struct ApiError {
     error: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct StunLog {
+    time: String,
+    level: String,
+    message: String,
+}
+
 fn error_key(code: &str) -> &'static str {
     match code {
         "invalid_port" => "invalid_port",
@@ -101,11 +108,107 @@ pub fn TunnelsPage() -> impl IntoView {
     let forward = RwSignal::new(true);
     let form_error = RwSignal::new(None::<&'static str>);
 
-    Effect::new(move |_| reload(tunnels));
-    if let Ok(interval) = set_interval_with_handle(
-        move || reload(tunnels),
-        Duration::from_secs(3),
-    ) {
+    // Per-tunnel logs (hover preview + modal).
+    let log_open = RwSignal::new(None::<String>);
+    let log_preview = RwSignal::new(None::<String>);
+    let log_entries = RwSignal::new(Vec::<StunLog>::new());
+    let log_error = RwSignal::new(None::<&'static str>);
+
+    let load_logs = move |name: String| {
+        let target = name.clone();
+        spawn_local(async move {
+            let is_current = || {
+                log_open.get().as_deref() == Some(target.as_str())
+                    || log_preview.get().as_deref() == Some(target.as_str())
+            };
+            match Request::get(&format!("/api/tunnels/{}/logs", target))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.ok() => match resp.json::<Vec<StunLog>>().await {
+                    Ok(list) => {
+                        if is_current() {
+                            log_entries.set(list);
+                            log_error.set(None);
+                        }
+                    }
+                    Err(_) => {
+                        if is_current() {
+                            log_error.set(Some("logs_load_failed"));
+                        }
+                    }
+                },
+                Ok(resp) => {
+                    if is_current() {
+                        let key = match resp.json::<ApiError>().await {
+                            Ok(err) if err.error == "tunnel_not_found" => "tunnel_not_found",
+                            Ok(_) => "logs_load_failed",
+                            Err(_) => "logs_load_failed",
+                        };
+                        log_error.set(Some(key));
+                    }
+                }
+                Err(_) => {
+                    if is_current() {
+                        log_error.set(Some("logs_load_failed"));
+                    }
+                }
+            }
+        });
+    };
+
+    let toggle_logs = move |name: String| {
+        log_preview.set(None);
+        log_entries.set(Vec::new());
+        log_error.set(None);
+        log_open.set(Some(name.clone()));
+        load_logs(name);
+    };
+
+    let close_logs = move |_| {
+        log_open.set(None);
+        log_entries.set(Vec::new());
+        log_error.set(None);
+    };
+
+    let show_log_preview = move |name: String| {
+        if log_open.get().is_some() {
+            return;
+        }
+        log_entries.set(Vec::new());
+        log_error.set(None);
+        log_preview.set(Some(name.clone()));
+        load_logs(name);
+    };
+
+    let hide_log_preview = move |name: String| {
+        if log_preview.get().as_deref() == Some(name.as_str()) {
+            log_preview.set(None);
+        }
+    };
+
+    let clear_logs = move |name: String| {
+        spawn_local(async move {
+            if let Ok(resp) = Request::delete(&format!("/api/tunnels/{}/logs", name))
+                .send()
+                .await
+            {
+                if resp.ok() {
+                    log_entries.set(Vec::new());
+                    log_error.set(None);
+                }
+            }
+        });
+    };
+
+    let poll = move || {
+        reload(tunnels);
+        if let Some(name) = log_open.get_untracked() {
+            load_logs(name);
+        }
+    };
+    Effect::new(move |_| poll());
+    if let Ok(interval) = set_interval_with_handle(poll, Duration::from_secs(3)) {
         on_cleanup(move || interval.clear());
     }
 
@@ -213,6 +316,14 @@ pub fn TunnelsPage() -> impl IntoView {
                 .await
             {
                 if resp.ok() {
+                    if log_open.get_untracked().as_deref() == Some(tunnel_name.as_str()) {
+                        log_open.set(None);
+                        log_entries.set(Vec::new());
+                        log_error.set(None);
+                    }
+                    if log_preview.get_untracked().as_deref() == Some(tunnel_name.as_str()) {
+                        log_preview.set(None);
+                    }
                     reload(tunnels);
                 }
             }
@@ -431,6 +542,16 @@ pub fn TunnelsPage() -> impl IntoView {
                                         view! { <span class="tunnel-error">{error}</span> }.into_any()
                                     };
                                     let del_name = name.clone();
+                                    let log_toggle_name = name.clone();
+                                    let toggle_log_handler = move |_| toggle_logs(log_toggle_name.clone());
+                                    let preview_enter_name = name.clone();
+                                    let preview_enter_handler = move |_| show_log_preview(preview_enter_name.clone());
+                                    let preview_leave_name = name.clone();
+                                    let preview_leave_handler = move |_| hide_log_preview(preview_leave_name.clone());
+                                    let preview_check_name = name.clone();
+                                    let log_preview_check = move || {
+                                        log_preview.get().as_deref() == Some(preview_check_name.as_str())
+                                    };
                                     view! {
                                         <div class="proxy-item">
                                             <span class="proxy-name">{name}</span>
@@ -438,6 +559,49 @@ pub fn TunnelsPage() -> impl IntoView {
                                             <span class=badge_class>{move || i18n.t(status)}</span>
                                             <span class="proxy-target">{public_addr}</span>
                                             {error_view}
+                                            <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
+                                                <button class="btn-secondary" on:click=toggle_log_handler>
+                                                    {move || i18n.t("logs_btn")}
+                                                </button>
+                                                {move || if log_preview_check() {
+                                                    view! {
+                                                        <div class="log-preview">
+                                                            <div class="log-preview-title">{move || i18n.t("tunnel_logs_title")}</div>
+                                                            {move || match log_error.get() {
+                                                                Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                                                None => view! {}.into_any(),
+                                                            }}
+                                                            {move || {
+                                                                let entries = log_entries.get();
+                                                                if entries.is_empty() {
+                                                                    view! { <div class="rule-empty">{move || i18n.t("no_tunnel_logs")}</div> }.into_any()
+                                                                } else {
+                                                                    view! {
+                                                                        <div class="log-list log-preview-list">
+                                                                            {entries.into_iter().take(5).map(|l| {
+                                                                                let row_class = match l.level.as_str() {
+                                                                                    "warn" => "acme-log-row acme-log-warn",
+                                                                                    "error" => "acme-log-row acme-log-error",
+                                                                                    _ => "acme-log-row",
+                                                                                };
+                                                                                view! {
+                                                                                    <div class=row_class>
+                                                                                        <span class="log-time">{l.time}</span>
+                                                                                        <span class="acme-log-message">{l.message}</span>
+                                                                                    </div>
+                                                                                }
+                                                                            }).collect::<Vec<_>>()}
+                                                                        </div>
+                                                                    }.into_any()
+                                                                }
+                                                            }}
+                                                            <div class="log-preview-hint">{move || i18n.t("logs_preview_hint")}</div>
+                                                        </div>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {}.into_any()
+                                                }}
+                                            </div>
                                             <button
                                                 class="btn-delete"
                                                 on:click=move |_| delete_tunnel(del_name.clone())
@@ -452,6 +616,67 @@ pub fn TunnelsPage() -> impl IntoView {
                     }
                 }}
             </div>
+
+            {move || {
+                let Some(tunnel_name) = log_open.get() else {
+                    return view! {}.into_any();
+                };
+                let refresh_name = tunnel_name.clone();
+                let refresh_handler = move |_| load_logs(refresh_name.clone());
+                let clear_name = tunnel_name.clone();
+                let clear_handler = move |_| clear_logs(clear_name.clone());
+                view! {
+                    <div class="log-modal-overlay" on:click=close_logs.clone()>
+                        <div class="log-modal" on:click=|ev| ev.stop_propagation()>
+                            <div class="log-modal-header">
+                                <div class="log-modal-title">
+                                    <span>{move || i18n.t("tunnel_logs_title")}</span>
+                                    <span class="log-modal-target">{tunnel_name.clone()}</span>
+                                </div>
+                                <div class="rule-logs-actions">
+                                    <button class="btn-secondary" on:click=refresh_handler>
+                                        {move || i18n.t("refresh_btn")}
+                                    </button>
+                                    <button class="btn-secondary" on:click=clear_handler>
+                                        {move || i18n.t("clear_btn")}
+                                    </button>
+                                    <button class="btn-secondary" on:click=close_logs>
+                                        {move || i18n.t("close_btn")}
+                                    </button>
+                                </div>
+                            </div>
+                            {move || match log_error.get() {
+                                Some(key) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                None => view! {}.into_any(),
+                            }}
+                            {move || {
+                                let entries = log_entries.get();
+                                if entries.is_empty() {
+                                    view! { <div class="rule-empty">{move || i18n.t("no_tunnel_logs")}</div> }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="log-list log-modal-list">
+                                            {entries.into_iter().map(|l| {
+                                                let row_class = match l.level.as_str() {
+                                                    "warn" => "acme-log-row acme-log-warn",
+                                                    "error" => "acme-log-row acme-log-error",
+                                                    _ => "acme-log-row",
+                                                };
+                                                view! {
+                                                    <div class=row_class>
+                                                        <span class="log-time">{l.time}</span>
+                                                        <span class="acme-log-message">{l.message}</span>
+                                                    </div>
+                                                }
+                                            }).collect::<Vec<_>>()}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }}
+                        </div>
+                    </div>
+                }.into_any()
+            }}
         </div>
     }
 }

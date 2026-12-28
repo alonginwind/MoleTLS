@@ -106,6 +106,11 @@ target is not authenticated by MoleTLS itself; expose your TLS reverse proxy por
 plaintext admin port) and keep authentication in the target service. Forwarding rules whose
 target points at the local admin bind port are rejected with `tunnel_target_reserved`.
 
+Each tunnel keeps an in-memory log (last 100 entries with local time, level and message)
+covering startup/restore failures, session setup, public address changes, keepalive/recheck
+failures, accepted forwarding connections and webhook delivery attempts; hover the 日志 button
+for a preview or click it to open, refresh or clear the full log.
+
 Each rule can set an optional **Webhook URL** (`webhook_url`). When the tunnel first becomes
 active and whenever the public mapped address changes, MoleTLS sends a request to that URL.
 Options:
@@ -412,6 +417,8 @@ Single Binary (mole-tls)
 │   ├── GET    /api/tunnels      → List STUN tunnel rules + mapping status
 │   ├── POST   /api/tunnels      → Add STUN tunnel rule
 │   ├── DELETE /api/tunnels/:name → Delete STUN tunnel rule
+│   ├── GET    /api/tunnels/:name/logs → List STUN tunnel logs (newest first)
+│   ├── DELETE /api/tunnels/:name/logs → Clear STUN tunnel logs
 │   ├── GET    /api/account      → Current account name
 │   ├── POST   /api/account      → Update username/password
 │   ├── GET    /api/certs        → ACME settings + certificate domain status

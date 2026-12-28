@@ -142,6 +142,8 @@ pub fn t(key: &str) -> &'static str {
         "cert_expires_at" => "Expires",
         "cert_logs_title" => "Certificate issuance logs",
         "no_cert_logs" => "No issuance logs yet",
+        "tunnel_logs_title" => "Tunnel logs",
+        "no_tunnel_logs" => "No tunnel logs yet",
         "invalid_directory" => "Invalid ACME directory URL",
         "invalid_eab" => "Invalid EAB credentials",
         "domain_invalid" => "Invalid domain name",

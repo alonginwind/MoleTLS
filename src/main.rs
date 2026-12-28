@@ -67,6 +67,10 @@ async fn main() {
         )
         .route("/api/tunnels", get(stun::list_tunnels).post(stun::add_tunnel))
         .route("/api/tunnels/:name", delete(stun::delete_tunnel))
+        .route(
+            "/api/tunnels/:name/logs",
+            get(stun::list_tunnel_logs).delete(stun::clear_tunnel_logs),
+        )
         .route("/api/account", get(auth::get_account).post(auth::update_account))
         .route("/api/certs", get(acme::get_certs))
         .route("/api/certs/settings", post(acme::update_settings))

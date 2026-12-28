@@ -11,6 +11,7 @@
 //   4. re-checks the mapped address periodically.
 // The listener and all outbound sockets share the local port via SO_REUSEPORT.
 
+use crate::logs::{format_time_local, now_millis, MAX_LOGS_PER_RULE};
 use crate::proxy::AppState;
 use crate::status::LISTEN_PORT;
 use axum::{
@@ -21,7 +22,7 @@ use axum::{
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
@@ -107,6 +108,58 @@ struct TunnelRuntime {
     error: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct StunLog {
+    pub time: String,
+    pub level: String,
+    pub message: String,
+}
+
+type LogMap = Arc<Mutex<HashMap<String, VecDeque<StunLog>>>>;
+
+fn record_log(logs: &LogMap, tunnel: &str, level: &str, message: String) {
+    let mut map = logs.lock().unwrap();
+    let list = map.entry(tunnel.to_string()).or_default();
+    if list.len() >= MAX_LOGS_PER_RULE {
+        list.pop_front();
+    }
+    list.push_back(StunLog {
+        time: format_time_local(now_millis()),
+        level: level.to_string(),
+        message,
+    });
+}
+
+/// Per-tunnel log sink: mirrors messages to tracing and the in-memory store.
+#[derive(Clone)]
+struct TunnelLog {
+    logs: LogMap,
+    name: String,
+}
+
+impl TunnelLog {
+    fn record(&self, level: &str, message: String) {
+        match level {
+            "warn" => tracing::warn!("STUN tunnel {}: {}", self.name, message),
+            "error" => tracing::error!("STUN tunnel {}: {}", self.name, message),
+            _ => tracing::info!("STUN tunnel {}: {}", self.name, message),
+        }
+        record_log(&self.logs, &self.name, level, message);
+    }
+
+    fn info(&self, message: impl Into<String>) {
+        self.record("info", message.into());
+    }
+
+    fn warn(&self, message: impl Into<String>) {
+        self.record("warn", message.into());
+    }
+
+    fn error(&self, message: impl Into<String>) {
+        self.record("error", message.into());
+    }
+}
+
 struct RuleTasks {
     accept: Option<JoinHandle<()>>,
     supervisor: JoinHandle<()>,
@@ -115,6 +168,7 @@ struct RuleTasks {
 pub struct StunState {
     tunnels: RwLock<Vec<StunTunnel>>,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
+    logs: LogMap,
     tasks: Mutex<HashMap<String, RuleTasks>>,
 }
 
@@ -128,6 +182,7 @@ impl StunState {
         Self {
             tunnels: RwLock::new(tunnels),
             runtime: Arc::new(RwLock::new(runtime)),
+            logs: Arc::new(Mutex::new(HashMap::new())),
             tasks: Mutex::new(HashMap::new()),
         }
     }
@@ -136,28 +191,50 @@ impl StunState {
         let tunnels = self.tunnels.read().unwrap().clone();
         let mut used_ports = HashSet::new();
         for tunnel in tunnels {
+            let log = TunnelLog {
+                logs: self.logs.clone(),
+                name: tunnel.name.clone(),
+            };
             if tunnel.listen_port == LISTEN_PORT {
                 set_error(&self.runtime, &tunnel.name, "port_reserved".to_string());
+                log.warn("not started: port 7999 is reserved for the admin UI");
                 continue;
             }
             if targets_admin_port(&tunnel, admin_bind) {
                 set_error(&self.runtime, &tunnel.name, "tunnel_target_reserved".to_string());
+                log.warn("not started: target points at the admin UI");
                 continue;
             }
             if !used_ports.insert(tunnel.listen_port) {
                 set_error(&self.runtime, &tunnel.name, "port_conflict".to_string());
+                log.warn(format!(
+                    "not started: listen port {} is already used by another tunnel",
+                    tunnel.listen_port
+                ));
                 continue;
             }
-            match start_rule(tunnel.clone(), self.runtime.clone()) {
+            match start_rule(tunnel.clone(), self.runtime.clone(), self.logs.clone()) {
                 Ok(tasks) => {
                     self.tasks.lock().unwrap().insert(tunnel.name.clone(), tasks);
+                    log.info("tunnel started");
                 }
                 Err(e) => {
-                    tracing::error!("failed to start STUN tunnel {}: {}", tunnel.name, e);
+                    log.error(format!("failed to start tunnel: {e}"));
                     set_error(&self.runtime, &tunnel.name, e);
                 }
             }
         }
+    }
+
+    fn list_logs(&self, name: &str) -> Vec<StunLog> {
+        let map = self.logs.lock().unwrap();
+        map.get(name)
+            .map(|list| list.iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn clear_logs(&self, name: &str) {
+        self.logs.lock().unwrap().remove(name);
     }
 
     /// Stops all tunnel tasks and waits for them so active sessions can close
@@ -240,6 +317,10 @@ impl StunState {
         }
 
         validate_tunnel(&tunnel, admin_bind)?;
+        let log = TunnelLog {
+            logs: self.logs.clone(),
+            name: tunnel.name.clone(),
+        };
 
         {
             let mut tunnels = self.tunnels.write().unwrap();
@@ -252,7 +333,7 @@ impl StunState {
             let mut updated = tunnels.clone();
             updated.push(tunnel.clone());
             if let Err(e) = save_tunnels(&updated) {
-                tracing::error!("failed to persist tunnels: {}", e);
+                log.error(format!("failed to persist tunnels: {e}"));
                 return Err("save_failed");
             }
             *tunnels = updated;
@@ -262,13 +343,14 @@ impl StunState {
             .write()
             .unwrap()
             .insert(tunnel.name.clone(), TunnelRuntime::default());
-        match start_rule(tunnel.clone(), self.runtime.clone()) {
+        match start_rule(tunnel.clone(), self.runtime.clone(), self.logs.clone()) {
             Ok(tasks) => {
                 self.tasks.lock().unwrap().insert(tunnel.name.clone(), tasks);
+                log.info("tunnel started");
                 Ok(self.views().into_iter().find(|v| v.name == tunnel.name).unwrap())
             }
             Err(e) => {
-                tracing::error!("failed to start STUN tunnel {}: {}", tunnel.name, e);
+                log.error(format!("failed to start tunnel: {e}"));
                 let mut tunnels = self.tunnels.write().unwrap();
                 let mut updated = tunnels.clone();
                 updated.retain(|t| t.name != tunnel.name);
@@ -304,6 +386,7 @@ impl StunState {
             tasks.supervisor.abort();
         }
         self.runtime.write().unwrap().remove(name);
+        self.logs.lock().unwrap().remove(name);
         Ok(())
     }
 }
@@ -450,21 +533,57 @@ pub async fn delete_tunnel(
     }
 }
 
+fn tunnel_exists(state: &StunState, name: &str) -> bool {
+    state
+        .tunnels
+        .read()
+        .unwrap()
+        .iter()
+        .any(|t| t.name == name)
+}
+
+pub async fn list_tunnel_logs(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Response<Body> {
+    if !tunnel_exists(&state.stun, &name) {
+        return api_error(StatusCode::NOT_FOUND, "tunnel_not_found");
+    }
+    Json(state.stun.list_logs(&name)).into_response()
+}
+
+pub async fn clear_tunnel_logs(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Response<Body> {
+    if !tunnel_exists(&state.stun, &name) {
+        return api_error(StatusCode::NOT_FOUND, "tunnel_not_found");
+    }
+    state.stun.clear_logs(&name);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 fn start_rule(
     tunnel: StunTunnel,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
+    logs: LogMap,
 ) -> Result<RuleTasks, String> {
     let tunnel = Arc::new(tunnel);
+    let log = TunnelLog {
+        logs,
+        name: tunnel.name.clone(),
+    };
     let accept = if tunnel.forward {
         let listener = bind_listener(tunnel.listen_port)?;
         let accept_tunnel = tunnel.clone();
+        let accept_log = log.clone();
         Some(tokio::spawn(async move {
-            accept_loop(listener, accept_tunnel).await
+            accept_loop(listener, accept_tunnel, accept_log).await
         }))
     } else {
         None
     };
-    let supervisor = tokio::spawn(supervisor_loop(tunnel, runtime));
+    let supervisor = tokio::spawn(supervisor_loop(tunnel, runtime, log));
     Ok(RuleTasks { accept, supervisor })
 }
 
@@ -485,11 +604,13 @@ fn bind_listener(port: u16) -> Result<TcpListener, String> {
         .map_err(|e| format!("failed to listen on port {port}: {e}"))
 }
 
-async fn accept_loop(listener: TcpListener, tunnel: Arc<StunTunnel>) {
+async fn accept_loop(listener: TcpListener, tunnel: Arc<StunTunnel>, log: TunnelLog) {
     loop {
         match listener.accept().await {
             Ok((mut inbound, peer)) => {
+                log.info(format!("connection from {} accepted", peer));
                 let tunnel = tunnel.clone();
+                let conn_log = log.clone();
                 tokio::spawn(async move {
                     let target = (tunnel.target_host.as_str(), tunnel.target_port);
                     match TcpStream::connect(target).await {
@@ -508,20 +629,16 @@ async fn accept_loop(listener: TcpListener, tunnel: Arc<StunTunnel>) {
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(
-                                "STUN tunnel {} failed to reach {}:{} for {}: {}",
-                                tunnel.name,
-                                tunnel.target_host,
-                                tunnel.target_port,
-                                peer,
-                                e
-                            );
+                            conn_log.warn(format!(
+                                "failed to reach {}:{} for {}: {}",
+                                tunnel.target_host, tunnel.target_port, peer, e
+                            ));
                         }
                     }
                 });
             }
             Err(e) => {
-                tracing::warn!("STUN tunnel {} accept failed: {}", tunnel.name, e);
+                log.warn(format!("accept failed: {e}"));
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
@@ -707,26 +824,25 @@ async fn post_webhook(tunnel: &StunTunnel, addr: SocketAddr) -> Result<(), Strin
     Ok(())
 }
 
-async fn webhook_loop(tunnel: Arc<StunTunnel>, addr: SocketAddr) {
+async fn webhook_loop(tunnel: Arc<StunTunnel>, addr: SocketAddr, log: TunnelLog) {
+    let url = expand_webhook_url(&tunnel.webhook_url, &tunnel, addr);
     let mut attempt = 0u32;
     loop {
         attempt += 1;
         match post_webhook(&tunnel, addr).await {
             Ok(()) => {
-                tracing::info!(
-                    "STUN tunnel {} webhook delivered: {}",
-                    tunnel.name,
-                    format_addr(addr)
-                );
+                log.info(format!(
+                    "webhook delivered: {} -> {}",
+                    format_addr(addr),
+                    url
+                ));
                 return;
             }
             Err(e) => {
-                tracing::warn!(
-                    "STUN tunnel {} webhook attempt {} failed: {}",
-                    tunnel.name,
-                    attempt,
-                    e
-                );
+                log.warn(format!(
+                    "webhook attempt {} failed ({}): {}",
+                    attempt, url, e
+                ));
                 tokio::time::sleep(WEBHOOK_RETRY_INTERVAL).await;
             }
         }
@@ -736,6 +852,7 @@ async fn webhook_loop(tunnel: Arc<StunTunnel>, addr: SocketAddr) {
 async fn supervisor_loop(
     tunnel: Arc<StunTunnel>,
     runtime: Arc<RwLock<HashMap<String, TunnelRuntime>>>,
+    log: TunnelLog,
 ) {
     let name = tunnel.name.clone();
     let mut webhook_tasks = tokio::task::JoinSet::new();
@@ -747,21 +864,22 @@ async fn supervisor_loop(
             Ok(mut session) => {
                 let public_addr = session.public_addr;
                 set_running(&runtime, &name, public_addr);
-                tracing::info!(
-                    "STUN tunnel {} active: public {} -> {}:{}",
-                    name,
+                log.info(format!(
+                    "active: public {} -> {}:{}",
                     format_addr(public_addr),
                     tunnel.target_host,
                     tunnel.target_port
-                );
+                ));
                 if !tunnel.webhook_url.is_empty() && webhook_addr != Some(public_addr) {
                     while webhook_tasks.try_join_next().is_some() {}
                     if let Some(handle) = webhook_abort.take() {
                         handle.abort();
                     }
-                    webhook_abort = Some(
-                        webhook_tasks.spawn(webhook_loop(tunnel.clone(), public_addr)),
-                    );
+                    webhook_abort = Some(webhook_tasks.spawn(webhook_loop(
+                        tunnel.clone(),
+                        public_addr,
+                        log.clone(),
+                    )));
                     webhook_addr = Some(public_addr);
                 }
                 let mut next_recheck = tokio::time::Instant::now() + RECHECK_INTERVAL;
@@ -770,7 +888,7 @@ async fn supervisor_loop(
                     if let Err(e) =
                         keepalive_tick(&mut session.keepalive, &session.keepalive_host).await
                     {
-                        tracing::warn!("STUN tunnel {} keepalive failed: {}", name, e);
+                        log.warn(format!("keepalive failed: {e}"));
                         set_error(&runtime, &name, e);
                         break;
                     }
@@ -780,12 +898,11 @@ async fn supervisor_loop(
                                 next_recheck = tokio::time::Instant::now() + RECHECK_INTERVAL;
                             }
                             Ok(addr) => {
-                                tracing::warn!(
-                                    "STUN tunnel {} public address changed: {} -> {}",
-                                    name,
+                                log.warn(format!(
+                                    "public address changed: {} -> {}",
                                     format_addr(public_addr),
                                     format_addr(addr)
-                                );
+                                ));
                                 set_error(
                                     &runtime,
                                     &name,
@@ -794,7 +911,7 @@ async fn supervisor_loop(
                                 break;
                             }
                             Err(e) => {
-                                tracing::warn!("STUN tunnel {} recheck failed: {}", name, e);
+                                log.warn(format!("recheck failed: {e}"));
                                 set_error(&runtime, &name, e);
                                 break;
                             }
@@ -803,7 +920,7 @@ async fn supervisor_loop(
                 }
             }
             Err(e) => {
-                tracing::warn!("STUN tunnel {} setup failed: {}", name, e);
+                log.warn(format!("setup failed: {e}"));
                 set_error(&runtime, &name, e);
             }
         }
