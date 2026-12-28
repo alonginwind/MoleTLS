@@ -126,10 +126,27 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// OpenWrt/BusyBox keeps the timezone in `/etc/TZ`, which musl's
+/// `localtime_r` ignores. Export it as `TZ` before the async runtime starts.
+pub fn init_timezone() {
+    #[cfg(unix)]
+    {
+        if std::env::var_os("TZ").is_some() {
+            return;
+        }
+        if let Ok(tz) = std::fs::read_to_string("/etc/TZ") {
+            let tz = tz.trim();
+            if !tz.is_empty() {
+                std::env::set_var("TZ", tz);
+            }
+        }
+    }
+}
+
 /// Formats epoch milliseconds as `YYYY-MM-DD HH:MM:SS` in the local time zone
 /// of the device running the service. Falls back to UTC if conversion fails.
 pub fn format_time_local(epoch_ms: u64) -> String {
-    let secs = (epoch_ms / 1000) as libc::time_t;
+    let secs = (epoch_ms / 1000) as _;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ptr = unsafe { libc::localtime_r(&secs, &mut tm) };
     if ptr.is_null() {

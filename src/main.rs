@@ -25,8 +25,16 @@ use axum::{
 use proxy::AppState;
 use status::LISTEN_PORT;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    logs::init_timezone();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build Tokio runtime")
+        .block_on(run());
+}
+
+async fn run() {
     tracing_subscriber::fmt::init();
     // reqwest is built without a bundled rustls provider, so install the
     // process-wide aws-lc-rs provider before any TLS client or server starts.
