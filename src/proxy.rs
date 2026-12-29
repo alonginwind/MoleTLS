@@ -11,7 +11,10 @@ use crate::auth::{Account, AuthState};
 use crate::listeners::Listeners;
 use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
 use crate::stun::StunState;
-use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+use hyper_util::{
+    client::legacy::Client,
+    rt::{TokioExecutor, TokioIo},
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::IpAddr;
@@ -264,7 +267,7 @@ pub fn host_header(req: &Request) -> String {
         .to_string()
 }
 
-async fn proxy_to(req: Request, target_url: &str, tls: bool, peer: IpAddr) -> impl IntoResponse {
+async fn proxy_to(mut req: Request, target_url: &str, tls: bool, peer: IpAddr) -> Response<Body> {
     let method = req.method().clone();
     let path = req.uri().path();
     let query = req.uri().query().unwrap_or("");
@@ -278,6 +281,9 @@ async fn proxy_to(req: Request, target_url: &str, tls: bool, peer: IpAddr) -> im
 
     tracing::info!("{} {} -> {}", method, path, uri);
 
+    // Take the client-side upgrade handle before the request is split so an
+    // upgraded connection (e.g. WebSocket) can be tunneled after a 101 reply.
+    let client_upgrade = hyper::upgrade::on(&mut req);
     let (parts, body) = req.into_parts();
     let target_host = target_url.split("://").nth(1).unwrap_or(target_url);
     let target_host = target_host.split('/').next().unwrap_or(target_host);
@@ -304,7 +310,30 @@ async fn proxy_to(req: Request, target_url: &str, tls: bool, peer: IpAddr) -> im
     };
 
     match HTTP_CLIENT.request(outbound).await {
-        Ok(resp) => resp.into_response(),
+        Ok(mut resp) => {
+            if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
+                let backend_upgrade = hyper::upgrade::on(&mut resp);
+                // The 101 response carries no body; the tunnel takes over the
+                // raw connections once both upgrades have been handed over.
+                let (parts, _) = resp.into_parts();
+                tokio::spawn(async move {
+                    match tokio::try_join!(client_upgrade, backend_upgrade) {
+                        Ok((client, backend)) => {
+                            let mut client = TokioIo::new(client);
+                            let mut backend = TokioIo::new(backend);
+                            if let Err(e) =
+                                tokio::io::copy_bidirectional(&mut client, &mut backend).await
+                            {
+                                tracing::debug!("upgraded tunnel closed: {}", e);
+                            }
+                        }
+                        Err(e) => tracing::debug!("upgrade failed: {}", e),
+                    }
+                });
+                return Response::from_parts(parts, Body::empty());
+            }
+            resp.into_response()
+        }
         Err(e) => {
             tracing::error!("Backend request failed: {}", e);
             StatusCode::BAD_GATEWAY.into_response()
@@ -407,9 +436,7 @@ pub async fn handle_on_port(
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let response = proxy_to(req, &rule.target_url, group.tls, peer)
-        .await
-        .into_response();
+    let response = proxy_to(req, &rule.target_url, group.tls, peer).await;
     state.logs.record(
         &group.name,
         &rule.name,
