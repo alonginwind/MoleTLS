@@ -101,14 +101,15 @@ jobs:
       - name: Collect binary
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/mole-tls dist/mole-tls-${{ matrix.target }}
-          chmod +x dist/mole-tls-${{ matrix.target }}
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          cp target/${{ matrix.target }}/release/mole-tls dist/mole-tls-${VERSION}-${{ matrix.target }}
+          chmod +x dist/mole-tls-${VERSION}-${{ matrix.target }}
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.target }}
-          path: dist/mole-tls-${{ matrix.target }}
+          path: dist/mole-tls-*-${{ matrix.target }}
           if-no-files-found: error
 
   release:

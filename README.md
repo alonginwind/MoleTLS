@@ -326,7 +326,7 @@ curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.tes
 
 # Current version
 curl -u admin:newsecret http://localhost:7999/api/version
-# {"version":"0.1.0"}
+# {"version":"1.0.0"}
 
 # Self-update: upload a new mole-tls binary (raw request body; server replaces itself and restarts)
 curl -u admin:newsecret -X POST http://localhost:7999/api/update \
