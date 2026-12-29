@@ -42,6 +42,8 @@ pub fn t(key: &str) -> &'static str {
         "rule_name_placeholder" => "e.g. web",
         "rule_host_label" => "Domain / subdomain",
         "rule_host_placeholder" => "Subdomain or full domain, @ for the suffix itself",
+        "rewrite_host_label" => "Rewrite Host to target host (default: pass through client Host)",
+        "rewrite_host_badge" => "Rewrite Host",
         "no_rules" => "No rules yet",
         "logs_btn" => "Logs",
         "default_logs_btn" => "Default logs",

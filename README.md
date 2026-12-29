@@ -222,7 +222,9 @@ common domain suffix:
   domain. `host` may be a single-label wildcard such as `*.test.cn`.
 - `rules`: sub-rules with `name`, `host` and `target_url` (`http://` only), forwarded with the
   original path and query string. Rule names and effective domains must be unique within a
-  service.
+  service. By default the client's `Host` header is passed through; `rewrite_host` (default
+  `false`) rewrites it to the target URL's host instead, for backends that check a fixed
+  Host whitelist or expect the internal hostname.
 - `default_action` for requests whose Host (or TLS SNI) matches no sub-rule: `close` (default:
   HTTP 404 with `Connection: close`; for TLS the handshake is rejected), or `redirect`
   (302 to `default_target`, which supports `{host}` and `{port}` placeholders).

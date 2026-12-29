@@ -9,6 +9,7 @@ struct ProxyRule {
     name: String,
     host: String,
     target_url: String,
+    rewrite_host: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -136,6 +137,7 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_name = RwSignal::new(String::new());
     let rule_host = RwSignal::new(String::new());
     let rule_target = RwSignal::new(String::new());
+    let rule_rewrite_host = RwSignal::new(false);
     let rule_error = RwSignal::new(None::<&'static str>);
 
     // Per-rule connection logs (hover preview + modal).
@@ -295,6 +297,7 @@ pub fn ServicesPage() -> impl IntoView {
         rule_name.set(String::new());
         rule_host.set(String::new());
         rule_target.set(String::new());
+        rule_rewrite_host.set(false);
         rule_error.set(None);
     };
 
@@ -307,6 +310,7 @@ pub fn ServicesPage() -> impl IntoView {
             name: rule_name.get().trim().to_string(),
             host: rule_host.get().trim().to_string(),
             target_url: rule_target.get().trim().to_string(),
+            rewrite_host: rule_rewrite_host.get(),
         };
         if rule.name.is_empty() {
             rule_error.set(Some("rule_name_invalid"));
@@ -328,6 +332,7 @@ pub fn ServicesPage() -> impl IntoView {
                     rule_name.set(String::new());
                     rule_host.set(String::new());
                     rule_target.set(String::new());
+                    rule_rewrite_host.set(false);
                     reload(services);
                 }
                 Ok(resp) => {
@@ -785,6 +790,11 @@ pub fn ServicesPage() -> impl IntoView {
                                                                             <span class="rule-name">{r.name.clone()}</span>
                                                                             <span class="proxy-route">{domain}</span>
                                                                             <span class="proxy-target">"→ "{r.target_url.clone()}</span>
+                                                                            {if r.rewrite_host {
+                                                                                view! { <span class="proxy-badge">{move || i18n.t("rewrite_host_badge")}</span> }.into_any()
+                                                                            } else {
+                                                                                view! {}.into_any()
+                                                                            }}
                                                                             <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
                                                                                 <button class="btn-secondary" on:click=toggle_log_handler>
                                                                                     {move || i18n.t("logs_btn")}
@@ -884,6 +894,16 @@ pub fn ServicesPage() -> impl IntoView {
                                                                         rule_error.set(None);
                                                                     }
                                                                 />
+                                                            </div>
+                                                            <div class="form-group rewrite-host">
+                                                                <label class="form-checkbox">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        prop:checked=move || rule_rewrite_host.get()
+                                                                        on:change=move |ev| rule_rewrite_host.set(event_target_checked(&ev))
+                                                                    />
+                                                                    <span>{move || i18n.t("rewrite_host_label")}</span>
+                                                                </label>
                                                             </div>
                                                             <button class="btn-primary" on:click=add_rule>
                                                                 {move || i18n.t("add_btn")}

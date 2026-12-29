@@ -35,6 +35,10 @@ pub struct ProxyRule {
     // domain when the suffix is empty. `@` / empty mean the suffix itself.
     pub host: String,
     pub target_url: String,
+    // By default the client's Host header is passed through so backends that
+    // check Host/Origin consistency see the public domain. Enable this to
+    // rewrite it to the target URL's host instead.
+    pub rewrite_host: bool,
 }
 
 /// A web service groups sub-rules sharing one listener port, TLS switch and
@@ -155,6 +159,7 @@ fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
             name: rule_name,
             host: domain,
             target_url: entry.target_url,
+            rewrite_host: false,
         });
     }
     groups
@@ -267,7 +272,13 @@ pub fn host_header(req: &Request) -> String {
         .to_string()
 }
 
-async fn proxy_to(mut req: Request, target_url: &str, tls: bool, peer: IpAddr) -> Response<Body> {
+async fn proxy_to(
+    mut req: Request,
+    target_url: &str,
+    tls: bool,
+    peer: IpAddr,
+    rewrite_host: bool,
+) -> Response<Body> {
     let method = req.method().clone();
     let path = req.uri().path();
     let query = req.uri().query().unwrap_or("");
@@ -290,11 +301,17 @@ async fn proxy_to(mut req: Request, target_url: &str, tls: bool, peer: IpAddr) -
 
     let mut builder = hyper::Request::builder().method(method).uri(&uri);
     for (k, v) in &parts.headers {
-        if k != "host" && k != "x-forwarded-proto" && k != "x-forwarded-for" {
-            builder = builder.header(k, v);
+        if k == "x-forwarded-proto" || k == "x-forwarded-for" {
+            continue;
         }
+        if k == "host" && rewrite_host {
+            continue;
+        }
+        builder = builder.header(k, v);
     }
-    builder = builder.header("Host", target_host);
+    if rewrite_host {
+        builder = builder.header("Host", target_host);
+    }
     // Tells the admin API whether the client connected to us over TLS.
     builder = builder.header("X-Forwarded-Proto", if tls { "https" } else { "http" });
     // Overwrite any client-supplied X-Forwarded-For with the socket peer so the
@@ -436,7 +453,14 @@ pub async fn handle_on_port(
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let response = proxy_to(req, &rule.target_url, group.tls, peer).await;
+    let response = proxy_to(
+        req,
+        &rule.target_url,
+        group.tls,
+        peer,
+        rule.rewrite_host,
+    )
+    .await;
     state.logs.record(
         &group.name,
         &rule.name,
@@ -514,6 +538,7 @@ mod tests {
             name: name.to_string(),
             host: host.to_string(),
             target_url: "http://127.0.0.1:3000".to_string(),
+            rewrite_host: false,
         }
     }
 

@@ -42,6 +42,8 @@ pub fn t(key: &str) -> &'static str {
         "rule_name_placeholder" => "例如: web",
         "rule_host_label" => "域名/子域名",
         "rule_host_placeholder" => "子域名或完整域名，@ 表示后缀本身",
+        "rewrite_host_label" => "重写 Host 为目标地址（默认透传客户端 Host）",
+        "rewrite_host_badge" => "改写 Host",
         "no_rules" => "暂无子规则",
         "logs_btn" => "日志",
         "default_logs_btn" => "默认日志",
