@@ -8,14 +8,12 @@ fn cf_error(body: &str) -> String {
     let message = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| {
-            v.get("errors")
-                .and_then(|e| e.as_array())
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
+            v.get("errors").and_then(|e| e.as_array()).map(|list| {
+                list.iter()
+                    .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
         })
         .filter(|s| !s.is_empty());
     message.unwrap_or_else(|| body.trim().to_string())

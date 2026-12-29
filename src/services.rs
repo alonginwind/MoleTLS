@@ -45,9 +45,7 @@ fn valid_label(label: &str) -> bool {
         && label.len() <= 63
         && !label.starts_with('-')
         && !label.ends_with('-')
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Validates a hostname, allowing a single leading `*.` wildcard label.
@@ -461,12 +459,7 @@ pub async fn clear_rule_logs(
 }
 
 fn service_exists(state: &AppState, name: &str) -> bool {
-    state
-        .proxies
-        .read()
-        .unwrap()
-        .iter()
-        .any(|g| g.name == name)
+    state.proxies.read().unwrap().iter().any(|g| g.name == name)
 }
 
 pub async fn list_default_logs(
@@ -529,10 +522,7 @@ mod tests {
             normalize_suffix("*.Example.com"),
             Err("invalid_domain_suffix")
         );
-        assert_eq!(
-            normalize_suffix("localhost"),
-            Err("invalid_domain_suffix")
-        );
+        assert_eq!(normalize_suffix("localhost"), Err("invalid_domain_suffix"));
     }
 
     #[test]

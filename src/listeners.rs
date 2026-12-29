@@ -61,7 +61,11 @@ impl Listeners {
             let mut targets = Vec::new();
             for p in proxies.iter() {
                 if p.port == 0 || p.port == LISTEN_PORT {
-                    tracing::warn!("skipping persisted web service {} with reserved port {}", p.name, p.port);
+                    tracing::warn!(
+                        "skipping persisted web service {} with reserved port {}",
+                        p.name,
+                        p.port
+                    );
                     continue;
                 }
                 let target = (p.port, p.tls);
@@ -172,11 +176,7 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                         Ok(stream) => stream,
                         Err(e) => {
                             tracing::debug!("TLS handshake failed from {}: {}", peer, e);
-                            let sni = captured_sni
-                                .lock()
-                                .unwrap()
-                                .clone()
-                                .unwrap_or_default();
+                            let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
                             proxy::record_connection_event(
                                 &state,
                                 port,
@@ -197,11 +197,7 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                         .await;
                     if let Err(e) = result {
                         tracing::debug!("HTTPS connection error from {}: {}", peer, e);
-                        let sni = captured_sni
-                            .lock()
-                            .unwrap()
-                            .clone()
-                            .unwrap_or_default();
+                        let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
                         proxy::record_connection_event(
                             &state,
                             port,

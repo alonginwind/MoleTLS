@@ -8,8 +8,8 @@ mod logs;
 mod proxy;
 mod services;
 mod status;
-mod stun;
 mod storage;
+mod stun;
 mod tls;
 mod update;
 
@@ -63,16 +63,21 @@ async fn run() {
         .route("/api/version", get(update::version))
         .route(
             "/api/update",
-            post(update::upload_update)
-                .layer(DefaultBodyLimit::max(update::MAX_UPDATE_SIZE)),
+            post(update::upload_update).layer(DefaultBodyLimit::max(update::MAX_UPDATE_SIZE)),
         )
-        .route("/api/services", get(services::list_services).post(services::add_service))
+        .route(
+            "/api/services",
+            get(services::list_services).post(services::add_service),
+        )
         .route("/api/services/:name", delete(services::delete_service))
         .route(
             "/api/services/:name/logs",
             get(services::list_default_logs).delete(services::clear_default_logs),
         )
-        .route("/api/services/:name/settings", post(services::update_service))
+        .route(
+            "/api/services/:name/settings",
+            post(services::update_service),
+        )
         .route("/api/services/:name/rules", post(services::add_rule))
         .route(
             "/api/services/:name/rules/:rule_name",
@@ -82,13 +87,19 @@ async fn run() {
             "/api/services/:name/rules/:rule_name/logs",
             get(services::list_rule_logs).delete(services::clear_rule_logs),
         )
-        .route("/api/tunnels", get(stun::list_tunnels).post(stun::add_tunnel))
+        .route(
+            "/api/tunnels",
+            get(stun::list_tunnels).post(stun::add_tunnel),
+        )
         .route("/api/tunnels/:name", delete(stun::delete_tunnel))
         .route(
             "/api/tunnels/:name/logs",
             get(stun::list_tunnel_logs).delete(stun::clear_tunnel_logs),
         )
-        .route("/api/account", get(auth::get_account).post(auth::update_account))
+        .route(
+            "/api/account",
+            get(auth::get_account).post(auth::update_account),
+        )
         .route("/api/certs", get(acme::get_certs))
         .route("/api/certs/settings", post(acme::update_settings))
         .route("/api/certs/domains", post(acme::add_domain))
@@ -120,7 +131,11 @@ async fn run() {
             "Admin UI/API is exposed over plaintext HTTP on {}; restrict access and change the default password",
             state.admin_bind
         );
-        tracing::info!("Open http://{}:{}/", state.admin_bind.ip(), state.admin_bind.port());
+        tracing::info!(
+            "Open http://{}:{}/",
+            state.admin_bind.ip(),
+            state.admin_bind.port()
+        );
     }
     axum::serve(
         listener,
@@ -174,9 +189,15 @@ async fn security_headers(req: Request, next: Next) -> Response<Body> {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CONTENT_SECURITY_POLICY),
     );
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     if is_https {
         headers.insert(
             header::STRICT_TRANSPORT_SECURITY,
@@ -198,9 +219,8 @@ async fn serve_ui(State(state): State<AppState>, req: Request) -> Response<Body>
 
     // Serve frontend assets for localhost, or any host when the admin listener
     // is intentionally exposed on a non-loopback address (e.g. router setup).
-    let allow_ui = !state.admin_bind.ip().is_loopback()
-        || req_host == "localhost"
-        || req_host == "127.0.0.1";
+    let allow_ui =
+        !state.admin_bind.ip().is_loopback() || req_host == "localhost" || req_host == "127.0.0.1";
     if allow_ui {
         // Chrome DevTools probes this path on every page load; answer silently.
         if path == ".well-known/appspecific/com.chrome.devtools.json" {
@@ -214,6 +234,11 @@ async fn serve_ui(State(state): State<AppState>, req: Request) -> Response<Body>
         }
     }
 
-    tracing::warn!("no route matched: {} {} (host: {})", method, raw_path, req_host);
+    tracing::warn!(
+        "no route matched: {} {} (host: {})",
+        method,
+        raw_path,
+        req_host
+    );
     StatusCode::NOT_FOUND.into_response()
 }

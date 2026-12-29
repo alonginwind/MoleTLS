@@ -210,9 +210,9 @@ pub fn CertsPage() -> impl IntoView {
                                     .iter()
                                     .filter(|d| d.status == "issuing")
                                     .filter(|d| {
-                                        info.domains.iter().any(|n| {
-                                            n.domain == d.domain && n.status != "issuing"
-                                        })
+                                        info.domains
+                                            .iter()
+                                            .any(|n| n.domain == d.domain && n.status != "issuing")
                                     })
                                     .map(|d| d.domain.clone())
                                     .collect()
@@ -243,10 +243,7 @@ pub fn CertsPage() -> impl IntoView {
             issuing.set(Some(domain.clone()));
             let log_domain = domain.clone();
             spawn_local(async move {
-                if let Ok(resp) = Request::post(&format!(
-                        "/api/certs/domains/{}/issue",
-                        domain
-                    ))
+                if let Ok(resp) = Request::post(&format!("/api/certs/domains/{}/issue", domain))
                     .send()
                     .await
                 {
@@ -271,10 +268,7 @@ pub fn CertsPage() -> impl IntoView {
         move |domain: String| {
             let log_domain = domain.clone();
             spawn_local(async move {
-                if let Ok(resp) = Request::delete(&format!(
-                        "/api/certs/domains/{}",
-                        domain
-                    ))
+                if let Ok(resp) = Request::delete(&format!("/api/certs/domains/{}", domain))
                     .send()
                     .await
                 {

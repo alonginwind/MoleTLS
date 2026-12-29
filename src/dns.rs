@@ -74,8 +74,7 @@ async fn txt_record_visible(record_name: &str, expected: &str) -> Result<bool, S
     if !status.is_success() {
         return Err(format!("DoH returned HTTP {}", status.as_u16()));
     }
-    let value: Value =
-        serde_json::from_str(&body).map_err(|e| format!("invalid DoH JSON: {e}"))?;
+    let value: Value = serde_json::from_str(&body).map_err(|e| format!("invalid DoH JSON: {e}"))?;
     Ok(value
         .get("Answer")
         .and_then(|a| a.as_array())

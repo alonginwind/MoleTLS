@@ -53,11 +53,7 @@ fn push_sample(buf: &mut Vec<f64>, value: f64) {
 }
 
 fn scale_max(a: &[f64], b: &[f64], min_scale: f64) -> f64 {
-    let max = a
-        .iter()
-        .chain(b.iter())
-        .cloned()
-        .fold(0.0_f64, f64::max);
+    let max = a.iter().chain(b.iter()).cloned().fold(0.0_f64, f64::max);
     let raw = (max * 1.2).max(min_scale).max(1.0);
     let exp = raw.log10().floor();
     let base = 10f64.powf(exp);
@@ -140,10 +136,9 @@ pub fn StatusPage() -> impl IntoView {
     let history = RwSignal::new(MetricHistory::default());
 
     Effect::new(move |_| reload(status, history));
-    if let Ok(interval) = set_interval_with_handle(
-        move || reload(status, history),
-        Duration::from_secs(2),
-    ) {
+    if let Ok(interval) =
+        set_interval_with_handle(move || reload(status, history), Duration::from_secs(2))
+    {
         on_cleanup(move || interval.clear());
     }
 

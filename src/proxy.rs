@@ -1,16 +1,16 @@
 // Domain-based reverse proxy: grouped web services and request forwarding.
 
+use crate::acme::AcmeState;
+use crate::auth::{Account, AuthState};
+use crate::listeners::Listeners;
+use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
+use crate::stun::StunState;
 use axum::{
     body::Body,
     extract::Request,
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use crate::acme::AcmeState;
-use crate::auth::{Account, AuthState};
-use crate::listeners::Listeners;
-use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
-use crate::stun::StunState;
 use hyper_util::{
     client::legacy::Client,
     rt::{TokioExecutor, TokioIo},
@@ -132,12 +132,17 @@ fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
             }
         };
         let group = &mut groups[pos];
-        let domain = entry.domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        if group
-            .rules
-            .iter()
-            .any(|r| r.host.trim().trim_end_matches('.').eq_ignore_ascii_case(&domain))
-        {
+        let domain = entry
+            .domain
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if group.rules.iter().any(|r| {
+            r.host
+                .trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&domain)
+        }) {
             tracing::warn!(
                 "skipping duplicate legacy proxy domain `{}` on port {}",
                 domain,
@@ -237,7 +242,10 @@ pub fn domain_matches(pattern: &str, host: &str) -> bool {
     if !base.contains('.') {
         return false;
     }
-    match host.strip_suffix(base).and_then(|rest| rest.strip_suffix('.')) {
+    match host
+        .strip_suffix(base)
+        .and_then(|rest| rest.strip_suffix('.'))
+    {
         Some(label) => !label.is_empty() && !label.contains('.'),
         None => false,
     }
@@ -453,14 +461,7 @@ pub async fn handle_on_port(
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let response = proxy_to(
-        req,
-        &rule.target_url,
-        group.tls,
-        peer,
-        rule.rewrite_host,
-    )
-    .await;
+    let response = proxy_to(req, &rule.target_url, group.tls, peer, rule.rewrite_host).await;
     state.logs.record(
         &group.name,
         &rule.name,

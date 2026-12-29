@@ -105,13 +105,11 @@ impl LogStore {
 
     /// Returns a rule's entries, newest first.
     pub fn list(&self, service: &str, rule: &str) -> Vec<ConnectionLog> {
-        self.entries
-            .list(&(service.to_string(), rule.to_string()))
+        self.entries.list(&(service.to_string(), rule.to_string()))
     }
 
     pub fn clear(&self, service: &str, rule: &str) {
-        self.entries
-            .clear(&(service.to_string(), rule.to_string()));
+        self.entries.clear(&(service.to_string(), rule.to_string()));
     }
 
     pub fn remove_service(&self, service: &str) {

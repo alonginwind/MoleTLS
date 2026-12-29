@@ -16,13 +16,13 @@ use crate::logs::{log_entry, LogBuffer, LogEntry};
 use crate::proxy::AppState;
 use crate::status::LISTEN_PORT;
 use crate::storage::write_atomic;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use axum::{
     body::Body,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -180,7 +180,11 @@ impl StunState {
                 continue;
             }
             if targets_admin_port(&tunnel, admin_bind) {
-                set_error(&self.runtime, &tunnel.name, "tunnel_target_reserved".to_string());
+                set_error(
+                    &self.runtime,
+                    &tunnel.name,
+                    "tunnel_target_reserved".to_string(),
+                );
                 log.warn("not started: target points at the admin UI");
                 continue;
             }
@@ -194,7 +198,10 @@ impl StunState {
             }
             match start_rule(tunnel.clone(), self.runtime.clone(), self.logs.clone()) {
                 Ok(tasks) => {
-                    self.tasks.lock().unwrap().insert(tunnel.name.clone(), tasks);
+                    self.tasks
+                        .lock()
+                        .unwrap()
+                        .insert(tunnel.name.clone(), tasks);
                     log.info("tunnel started");
                 }
                 Err(e) => {
@@ -269,7 +276,11 @@ impl StunState {
             .collect()
     }
 
-    fn add(&self, mut tunnel: StunTunnel, admin_bind: SocketAddr) -> Result<TunnelView, &'static str> {
+    fn add(
+        &self,
+        mut tunnel: StunTunnel,
+        admin_bind: SocketAddr,
+    ) -> Result<TunnelView, &'static str> {
         tunnel.name = tunnel.name.trim().to_string();
         tunnel.target_host = tunnel.target_host.trim().to_string();
         tunnel.stun_server = tunnel.stun_server.trim().to_string();
@@ -321,9 +332,16 @@ impl StunState {
             .insert(tunnel.name.clone(), TunnelRuntime::default());
         match start_rule(tunnel.clone(), self.runtime.clone(), self.logs.clone()) {
             Ok(tasks) => {
-                self.tasks.lock().unwrap().insert(tunnel.name.clone(), tasks);
+                self.tasks
+                    .lock()
+                    .unwrap()
+                    .insert(tunnel.name.clone(), tasks);
                 log.info("tunnel started");
-                Ok(self.views().into_iter().find(|v| v.name == tunnel.name).unwrap())
+                Ok(self
+                    .views()
+                    .into_iter()
+                    .find(|v| v.name == tunnel.name)
+                    .unwrap())
             }
             Err(e) => {
                 log.error(format!("failed to start tunnel: {e}"));
@@ -500,12 +518,7 @@ pub async fn delete_tunnel(
 }
 
 fn tunnel_exists(state: &StunState, name: &str) -> bool {
-    state
-        .tunnels
-        .read()
-        .unwrap()
-        .iter()
-        .any(|t| t.name == name)
+    state.tunnels.read().unwrap().iter().any(|t| t.name == name)
 }
 
 pub async fn list_tunnel_logs(
@@ -933,9 +946,9 @@ async fn keepalive_tick(stream: &mut TcpStream, host: &str) -> Result<(), String
                 return Err("keepalive connection closed".to_string());
             }
             buf.extend_from_slice(&chunk[..n]);
-            let header_end = buf.windows(4).any(|w| {
-                w[0] == b'\r' && w[1] == b'\n' && w[2] == b'\r' && w[3] == b'\n'
-            });
+            let header_end = buf
+                .windows(4)
+                .any(|w| w[0] == b'\r' && w[1] == b'\n' && w[2] == b'\r' && w[3] == b'\n');
             if header_end || buf.len() > 8192 {
                 return Ok(());
             }
@@ -1041,10 +1054,7 @@ fn parse_mapped_address(body: &[u8]) -> Result<SocketAddr, String> {
                 port ^= 0x2112;
                 ip ^= 0x2112A442;
             }
-            return Ok(SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::from(ip)),
-                port,
-            ));
+            return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), port));
         }
         pos = value_start + ((attr_len + 3) & !3);
     }
@@ -1093,9 +1103,7 @@ fn split_host_port(input: &str, default_port: u16) -> Result<(String, u16), Stri
             if host.is_empty() {
                 return Err("missing host".to_string());
             }
-            let port: u16 = port
-                .parse()
-                .map_err(|_| "invalid port".to_string())?;
+            let port: u16 = port.parse().map_err(|_| "invalid port".to_string())?;
             if port == 0 {
                 return Err("invalid port".to_string());
             }

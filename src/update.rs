@@ -164,9 +164,7 @@ fn write_and_replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
 
 /// Replaces the running executable with the uploaded binary, then schedules a restart.
 pub async fn upload_update(State(state): State<AppState>, data: Bytes) -> Response<Body> {
-    if state.restart.is_requested()
-        || state.updating.swap(true, Ordering::SeqCst)
-    {
+    if state.restart.is_requested() || state.updating.swap(true, Ordering::SeqCst) {
         return api_error(StatusCode::CONFLICT, "update_in_progress");
     }
     let _guard = BusyGuard(&state.updating);

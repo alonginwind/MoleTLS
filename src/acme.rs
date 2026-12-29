@@ -4,6 +4,10 @@ use crate::api::api_error;
 use crate::logs::{format_time_local, log_entry, LogBuffer, LogEntry};
 use crate::proxy::AppState;
 use crate::storage::write_atomic;
+use aws_lc_rs::digest::{digest, SHA256};
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -14,10 +18,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use aws_lc_rs::digest::{digest, SHA256};
-use aws_lc_rs::hmac;
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -82,7 +82,11 @@ impl AcmeConfig {
             Ok(raw) => match serde_json::from_str::<AcmeConfig>(&raw) {
                 Ok(config) => config,
                 Err(e) => {
-                    tracing::error!("failed to parse {}: {}; using defaults in memory", CONFIG_FILE, e);
+                    tracing::error!(
+                        "failed to parse {}: {}; using defaults in memory",
+                        CONFIG_FILE,
+                        e
+                    );
                     Self::default()
                 }
             },
@@ -94,7 +98,11 @@ impl AcmeConfig {
                 config
             }
             Err(e) => {
-                tracing::error!("failed to read {}: {}; using defaults in memory", CONFIG_FILE, e);
+                tracing::error!(
+                    "failed to read {}: {}; using defaults in memory",
+                    CONFIG_FILE,
+                    e
+                );
                 Self::default()
             }
         }
@@ -229,10 +237,7 @@ impl AccountKey {
             "y": y,
         });
         // RFC 7638 thumbprint: SHA-256 over the canonical JWK member order.
-        let canonical = format!(
-            r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
-            x, y
-        );
+        let canonical = format!(r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#, x, y);
         let thumbprint = URL_SAFE_NO_PAD.encode(digest(&SHA256, canonical.as_bytes()).as_ref());
         Ok(Self {
             key_pair,
@@ -315,11 +320,7 @@ async fn fetch_directory(directory_url: &str) -> Result<(String, String, String)
             .map(|s| s.to_string())
             .ok_or_else(|| format!("directory missing {key}"))
     };
-    Ok((
-        get("newNonce")?,
-        get("newAccount")?,
-        get("newOrder")?,
-    ))
+    Ok((get("newNonce")?, get("newAccount")?, get("newOrder")?))
 }
 
 impl<'a> AcmeSession<'a> {
@@ -359,10 +360,7 @@ impl<'a> AcmeSession<'a> {
         let nonce = header_value(&resp, "replay-nonce")
             .ok_or_else(|| "newNonce response missing replay-nonce".to_string())?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "newNonce returned HTTP {}",
-                resp.status().as_u16()
-            ));
+            return Err(format!("newNonce returned HTTP {}", resp.status().as_u16()));
         }
         Ok(nonce)
     }
@@ -558,9 +556,13 @@ impl<'a> AcmeSession<'a> {
             .strip_prefix("*.")
             .unwrap_or(authz_identifier);
         let record_name = format!("_acme-challenge.{base_domain}");
-        self.log
-            .info(format!("creating DNS TXT record {} for {}", record_name, domain));
-        let record = dns.create_txt(base_domain, &record_name, &digest_value).await?;
+        self.log.info(format!(
+            "creating DNS TXT record {} for {}",
+            record_name, domain
+        ));
+        let record = dns
+            .create_txt(base_domain, &record_name, &digest_value)
+            .await?;
         self.log
             .info(format!("DNS TXT record {} created", record_name));
 
@@ -575,7 +577,8 @@ impl<'a> AcmeSession<'a> {
                 record_name
             ));
             let trigger_payload = json!({});
-            self.post(&challenge_url, Some(&trigger_payload), false).await?;
+            self.post(&challenge_url, Some(&trigger_payload), false)
+                .await?;
             log.info(format!(
                 "dns-01 challenge submitted for {}; waiting for validation",
                 domain
@@ -651,7 +654,11 @@ impl<'a> AcmeSession<'a> {
         self.log.info(format!(
             "finalize accepted for {}: order status {}",
             domain,
-            if status.is_empty() { "unknown" } else { status.as_str() }
+            if status.is_empty() {
+                "unknown"
+            } else {
+                status.as_str()
+            }
         ));
         let mut last_logged = status.clone();
         let mut polls = 0;
@@ -663,14 +670,18 @@ impl<'a> AcmeSession<'a> {
             if polls >= FINALIZE_POLL_ATTEMPTS {
                 return Err(format!(
                     "timed out waiting for certificate issuance (last order status: {})",
-                    if status.is_empty() { "unknown" } else { status.as_str() }
+                    if status.is_empty() {
+                        "unknown"
+                    } else {
+                        status.as_str()
+                    }
                 ));
             }
             polls += 1;
             tokio::time::sleep(POLL_INTERVAL).await;
             let resp = self.post(&order.url, None, false).await?;
-            order_state = serde_json::from_str(&resp.body)
-                .map_err(|e| format!("invalid order JSON: {e}"))?;
+            order_state =
+                serde_json::from_str(&resp.body).map_err(|e| format!("invalid order JSON: {e}"))?;
             status = order_state
                 .get("status")
                 .and_then(|v| v.as_str())
@@ -680,7 +691,11 @@ impl<'a> AcmeSession<'a> {
                 self.log.info(format!(
                     "order status for {} changed to {} (poll {}/{})",
                     domain,
-                    if status.is_empty() { "unknown" } else { status.as_str() },
+                    if status.is_empty() {
+                        "unknown"
+                    } else {
+                        status.as_str()
+                    },
                     polls,
                     FINALIZE_POLL_ATTEMPTS
                 ));
@@ -689,7 +704,11 @@ impl<'a> AcmeSession<'a> {
                 self.log.info(format!(
                     "waiting for {}: order status {} (poll {}/{})",
                     domain,
-                    if status.is_empty() { "unknown" } else { status.as_str() },
+                    if status.is_empty() {
+                        "unknown"
+                    } else {
+                        status.as_str()
+                    },
                     polls,
                     FINALIZE_POLL_ATTEMPTS
                 ));
@@ -700,8 +719,10 @@ impl<'a> AcmeSession<'a> {
             .and_then(|v| v.as_str())
             .ok_or_else(|| "order missing certificate URL".to_string())?
             .to_string();
-        self.log
-            .info(format!("order valid for {}; downloading certificate", domain));
+        self.log.info(format!(
+            "order valid for {}; downloading certificate",
+            domain
+        ));
         let resp = self.post(&cert_url, None, false).await?;
         let cert_pem = resp.body;
         if !cert_pem.contains("-----BEGIN CERTIFICATE-----") {
@@ -765,9 +786,8 @@ fn eab_binding(jwk: &Value, url: &str, kid: &str, hmac_key: &str) -> Result<Valu
     let protected_b64 = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&protected).map_err(|e| format!("failed to encode EAB header: {e}"))?,
     );
-    let payload_b64 = URL_SAFE_NO_PAD.encode(
-        serde_json::to_vec(jwk).map_err(|e| format!("failed to encode EAB payload: {e}"))?,
-    );
+    let payload_b64 = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(jwk).map_err(|e| format!("failed to encode EAB payload: {e}"))?);
     let signing_input = format!("{protected_b64}.{payload_b64}");
     let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
     let tag = hmac::sign(&key, signing_input.as_bytes());
@@ -809,7 +829,9 @@ async fn renew_due_certificates(state: &AppState) {
     {
         let config = state.acme.config.read().unwrap();
         if config.directory_url.trim().is_empty() || config.cf_api_token.trim().is_empty() {
-            tracing::debug!("ACME auto-renewal skipped: directory URL or Cloudflare API token not configured");
+            tracing::debug!(
+                "ACME auto-renewal skipped: directory URL or Cloudflare API token not configured"
+            );
             return;
         }
     }
@@ -1029,10 +1051,7 @@ fn normalize_domain(raw: &str) -> Option<String> {
         if label.starts_with('-') || label.ends_with('-') {
             return None;
         }
-        if !label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
+        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return None;
         }
     }
@@ -1074,9 +1093,7 @@ pub async fn update_settings(
         let mut config = state.acme.config.write().unwrap();
         let mut candidate = config.clone();
         let invalid_eab = {
-            let effective_eab_kid = new_eab_kid
-                .as_deref()
-                .unwrap_or(candidate.eab_kid.as_str());
+            let effective_eab_kid = new_eab_kid.as_deref().unwrap_or(candidate.eab_kid.as_str());
             let effective_eab_key = new_eab_hmac_key
                 .as_deref()
                 .unwrap_or(candidate.eab_hmac_key.as_str());

@@ -317,15 +317,14 @@ pub fn ServicesPage() -> impl IntoView {
             return;
         }
         spawn_local(async move {
-            let req = match Request::post(&format!("/api/services/{}/rules", service_name))
-                .json(&rule)
-            {
-                Ok(req) => req,
-                Err(_) => {
-                    rule_error.set(Some("service_request_failed"));
-                    return;
-                }
-            };
+            let req =
+                match Request::post(&format!("/api/services/{}/rules", service_name)).json(&rule) {
+                    Ok(req) => req,
+                    Err(_) => {
+                        rule_error.set(Some("service_request_failed"));
+                        return;
+                    }
+                };
             match req.send().await {
                 Ok(resp) if resp.ok() => {
                     rule_service.set(None);
@@ -381,7 +380,8 @@ pub fn ServicesPage() -> impl IntoView {
                 format!("/api/services/{}/rules/{}/logs", service_name, rule_name)
             };
             let is_current = || {
-                log_open.get().as_ref() == Some(&target) || log_preview.get().as_ref() == Some(&target)
+                log_open.get().as_ref() == Some(&target)
+                    || log_preview.get().as_ref() == Some(&target)
             };
             match Request::get(&url).send().await {
                 Ok(resp) if resp.ok() => match resp.json::<Vec<ConnectionLog>>().await {

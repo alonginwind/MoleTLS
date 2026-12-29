@@ -2,6 +2,7 @@
 
 use crate::api::api_error;
 use crate::proxy::AppState;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
@@ -13,7 +14,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -135,7 +135,10 @@ impl AuthState {
             failures.retain(|_, window| now.duration_since(window.start) < FAILURE_WINDOW);
             // Still full after dropping expired entries: keep the table bounded.
             if failures.len() >= MAX_TRACKED_FAILURES && !failures.contains_key(&ip) {
-                tracing::warn!("failure table full; not tracking failed attempt from {}", ip);
+                tracing::warn!(
+                    "failure table full; not tracking failed attempt from {}",
+                    ip
+                );
                 return;
             }
         }
@@ -334,7 +337,11 @@ pub async fn login(
     let pass_ok = verify_password(req.password, account.password_hash.clone()).await;
     if req.username != account.username || !pass_ok {
         state.auth.record_failure(client);
-        tracing::warn!("failed login attempt for user {} from {}", req.username, client);
+        tracing::warn!(
+            "failed login attempt for user {} from {}",
+            req.username,
+            client
+        );
         return api_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     }
     state.auth.reset_failures(client);
@@ -366,10 +373,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
 /// Reports whether the request carries a valid session cookie without
 /// triggering an auth-failure warning (used by the UI on startup).
-pub async fn session(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Json<SessionResponse> {
+pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<SessionResponse> {
     let authenticated = session_token(&headers)
         .map(|token| state.auth.is_valid(&token))
         .unwrap_or(false);
