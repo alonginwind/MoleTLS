@@ -286,11 +286,53 @@ body {
     margin-top: 20px;
 }
 
+.update-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+}
+
+.update-file-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.update-file-btn {
+    display: inline-block;
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    border: 1px solid #d9d9d9;
+    border-radius: 4px;
+    background: #fafafa;
+    color: #333;
+    font-size: 13px;
+    line-height: 1.4;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.update-file-btn:hover {
+    border-color: #1890ff;
+    color: #1890ff;
+}
+
 .update-file-name {
-    margin-top: 6px;
-    font-size: 12px;
-    color: #666;
+    min-width: 0;
+    font-size: 13px;
+    color: #333;
     word-break: break-all;
+}
+
+.update-file-name.empty {
+    color: #999;
 }
 
 .form-error {

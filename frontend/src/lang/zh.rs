@@ -175,6 +175,8 @@ pub fn t(key: &str) -> &'static str {
         "software_update" => "软件更新",
         "update_hint" => "上传新的 mole-tls 可执行文件（与当前程序同架构的 Linux ELF 文件），校验通过后将替换当前程序并自动重启服务",
         "update_binary_label" => "mole-tls 可执行文件",
+        "update_choose_file" => "选择文件",
+        "update_no_selected_file" => "未选择文件",
         "update_btn" => "上传并更新",
         "updating" => "正在更新...",
         "update_no_file" => "请先选择 mole-tls 可执行文件",

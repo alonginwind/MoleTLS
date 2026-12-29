@@ -175,6 +175,8 @@ pub fn t(key: &str) -> &'static str {
         "software_update" => "Software Update",
         "update_hint" => "Upload a new mole-tls executable (Linux ELF matching the current architecture). Once validated it replaces the running binary and restarts the service automatically",
         "update_binary_label" => "mole-tls executable",
+        "update_choose_file" => "Choose File",
+        "update_no_selected_file" => "No file chosen",
         "update_btn" => "Upload and update",
         "updating" => "Updating...",
         "update_no_file" => "Select a mole-tls executable first",

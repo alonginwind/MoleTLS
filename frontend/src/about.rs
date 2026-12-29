@@ -147,18 +147,29 @@ pub fn AboutPage() -> impl IntoView {
                 <div class="form-group">
                     <label class="form-label">{move || i18n.t("update_binary_label")}</label>
                     <input
+                        id="update-file-input"
                         type="file"
-                        class="form-input"
+                        class="update-file-input"
                         on:change=on_file_change
                     />
-                    {move || {
-                        let name = file_name.get();
-                        if name.is_empty() {
-                            view! {}.into_any()
-                        } else {
-                            view! { <div class="update-file-name">{name}</div> }.into_any()
-                        }
-                    }}
+                    <div class="update-file-row">
+                        <label for="update-file-input" class="update-file-btn">
+                            {move || i18n.t("update_choose_file")}
+                        </label>
+                        {move || {
+                            let name = file_name.get();
+                            if name.is_empty() {
+                                view! {
+                                    <span class="update-file-name empty">
+                                        {i18n.t("update_no_selected_file")}
+                                    </span>
+                                }
+                                .into_any()
+                            } else {
+                                view! { <span class="update-file-name">{name}</span> }.into_any()
+                            }
+                        }}
+                    </div>
                 </div>
                 {move || match message.get() {
                     Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
