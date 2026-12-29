@@ -459,7 +459,7 @@ pub fn TunnelsPage() -> impl IntoView {
                                                 <option value="GET">"GET"</option>
                                             </select>
                                         </div>
-                                        <div class="form-group path webhook-headers">
+                                        <div class="form-group path full">
                                             <label class="form-label">{move || i18n.t("tunnel_webhook_headers")}</label>
                                             <textarea
                                                 class="form-input"

@@ -463,10 +463,6 @@ body {
     flex: 2 1 0;
 }
 
-.proxy-form .form-group.webhook-headers {
-    flex: 1 1 0;
-}
-
 .proxy-form .form-group.full {
     flex: 1 0 100%;
 }
