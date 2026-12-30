@@ -270,11 +270,19 @@ common domain suffix:
   combined as `<host>.<suffix>`; `@` or empty means the suffix itself; a full domain that
   already ends with the suffix is used as-is; when the suffix is empty, `host` is the full
   domain. `host` may be a single-label wildcard such as `*.test.cn`.
-- `rules`: sub-rules with `name`, `host` and `target_url` (`http://` only), forwarded with the
+- `rules`: sub-rules with `name`, `host` and `target_url`, forwarded with the
   original path and query string. Rule names and effective domains must be unique within a
   service. By default the client's `Host` header is passed through; `rewrite_host` (default
   `false`) rewrites it to the target URL's host instead, for backends that check a fixed
   Host whitelist or expect the internal hostname.
+- `target_url` takes one of two forms:
+  - `http://host[:port][/path]`: normal HTTP reverse proxy sub-rule as described above.
+  - `tcp://host:port`: raw TCP tunnel sub-rule for HTTP `CONNECT` (e.g. SSH). It only accepts
+    `CONNECT` requests, routed by TLS SNI on a TLS service (plain HTTP listeners have no SNI
+    and never match); the CONNECT request-target is ignored and the connection is always
+    tunneled to the configured `host:port`. Ordinary HTTP requests hitting a `tcp://` rule
+    return 405, `CONNECT` hitting an `http://` rule returns 405, and port 7999 is rejected.
+    Client example: `ssh -o ProxyCommand="proxytunnel -p ssh.example.com:8448 -E -d 127.0.0.1:22" user@ssh.example.com`.
 - `default_action` for requests whose Host (or TLS SNI) matches no sub-rule: `close` (default:
   HTTP 404 with `Connection: close`; for TLS the handshake is rejected), or `redirect`
   (302 to `default_target`, which supports `{host}` and `{port}` placeholders).
@@ -335,6 +343,11 @@ curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/rules \
 curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/rules \
   -H 'Content-Type: application/json' \
   -d '{"name":"api","host":"api","target_url":"http://127.0.0.1:8002"}'
+
+# Add a TCP tunnel sub-rule (CONNECT ssh.test.cn -> 127.0.0.1:22, TLS service required)
+curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/rules \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"ssh","host":"ssh","target_url":"tcp://127.0.0.1:22"}'
 
 # Update service settings (port, TLS, suffix, default action)
 curl -u admin:newsecret -X POST http://localhost:7999/api/services/web/settings \
@@ -567,6 +580,7 @@ localhost:7999/         → Serve index.html (embedded admin UI)
 localhost:7999/*.js,wasm → Serve assets (embedded)
 localhost:7999/api/*    → Admin API (401 without credentials)
 <domain>:<port>/*       → Listener for the port: Host/SNI match against sub-rules → target_url
+<domain>:<port> CONNECT → TLS SNI match against tcp:// sub-rules → raw TCP tunnel to target host:port
 * (no match)            → Service default action (close: 404 + Connection: close; redirect: 302)
 ```
 

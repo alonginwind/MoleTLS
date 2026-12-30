@@ -3,13 +3,16 @@
 use crate::proxy::{self, AppState};
 use crate::status::LISTEN_PORT;
 use crate::tls;
-use axum::Router;
+use axum::body::Body;
+use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
-use hyper_util::service::TowerToHyperService;
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
 use std::io;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpListener;
@@ -100,11 +103,32 @@ impl Listeners {
     }
 }
 
-fn port_router(state: AppState, port: u16, peer: IpAddr) -> Router {
-    Router::new().fallback(move |req: axum::extract::Request| {
-        let state = state.clone();
-        async move { proxy::handle_on_port(req, state, port, peer).await }
-    })
+// Proxy traffic bypasses axum's Router on purpose: axum injects a
+// Content-Length header into every response, which hyper rejects for a 2xx
+// reply to CONNECT (RFC 7231 forbids it), aborting the tunnel upgrade.
+fn port_router(
+    state: AppState,
+    port: u16,
+    peer: IpAddr,
+    sni: String,
+) -> impl hyper::service::Service<
+    hyper::Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = Infallible,
+    Future = Pin<Box<dyn Future<Output = Result<axum::response::Response, Infallible>> + Send>>,
+> {
+    service_fn(
+        move |req: hyper::Request<hyper::body::Incoming>| -> Pin<
+            Box<dyn Future<Output = Result<axum::response::Response, Infallible>> + Send>,
+        > {
+            let state = state.clone();
+            let sni = sni.clone();
+            Box::pin(async move {
+                let req = req.map(Body::new);
+                Ok::<_, Infallible>(proxy::handle_on_port(req, state, port, peer, &sni).await)
+            })
+        },
+    )
 }
 
 async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
@@ -124,10 +148,9 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
                 let state = state.clone();
                 tokio::spawn(async move {
                     let started = Instant::now();
-                    let router = port_router(state.clone(), port, peer.ip());
-                    let service = TowerToHyperService::new(router);
+                    let router = port_router(state.clone(), port, peer.ip(), String::new());
                     let result = ConnectionBuilder::new(TokioExecutor::new())
-                        .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                        .serve_connection_with_upgrades(TokioIo::new(stream), router)
                         .await;
                     if let Err(e) = result {
                         tracing::debug!("proxy connection error on port {}: {}", port, e);
@@ -190,10 +213,10 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                             return;
                         }
                     };
-                    let router = port_router(state.clone(), port, peer.ip());
-                    let service = TowerToHyperService::new(router);
+                    let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
+                    let router = port_router(state.clone(), port, peer.ip(), sni);
                     let result = ConnectionBuilder::new(TokioExecutor::new())
-                        .serve_connection_with_upgrades(TokioIo::new(tls_stream), service)
+                        .serve_connection_with_upgrades(TokioIo::new(tls_stream), router)
                         .await;
                     if let Err(e) = result {
                         tracing::debug!("HTTPS connection error from {}: {}", peer, e);

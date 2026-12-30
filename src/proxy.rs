@@ -6,11 +6,12 @@ use crate::ddns::DdnsState;
 use crate::dns::settings::DnsState;
 use crate::listeners::Listeners;
 use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
+use crate::status::LISTEN_PORT;
 use crate::stun::StunState;
 use axum::{
     body::Body,
     extract::Request,
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use hyper_util::{
@@ -286,6 +287,15 @@ pub fn host_header(req: &Request) -> String {
         .to_string()
 }
 
+/// Parses a `tcp://host:port` sub-rule target into `(host, port)`.
+fn parse_tcp_target(target_url: &str) -> Option<(String, u16)> {
+    let url = reqwest::Url::parse(target_url).ok()?;
+    if url.scheme() != "tcp" {
+        return None;
+    }
+    Some((url.host_str()?.to_string(), url.port()?))
+}
+
 async fn proxy_to(
     mut req: Request,
     target_url: &str,
@@ -399,13 +409,18 @@ fn default_response(group: &ProxyGroup, host: &str, port: u16) -> Response<Body>
 }
 
 /// Entry point for a web-service listener: matches the Host header among the
-/// group's sub-rules, otherwise applies the group's default action.
+/// group's sub-rules, otherwise applies the group's default action. `CONNECT`
+/// requests are routed by TLS SNI to `tcp://` sub-rules as raw TCP tunnels.
 pub async fn handle_on_port(
     req: Request,
     state: AppState,
     port: u16,
     peer: IpAddr,
+    sni: &str,
 ) -> Response<Body> {
+    if req.method() == Method::CONNECT {
+        return handle_connect(req, state, port, peer, sni).await;
+    }
     let req_host = host_header(&req);
     let method = req.method().clone();
     let raw_path = req.uri().path().to_string();
@@ -454,6 +469,39 @@ pub async fn handle_on_port(
         return response;
     };
 
+    // `tcp://` sub-rules are CONNECT-only tunnels; serving plain HTTP to them
+    // would bypass their intended protocol.
+    if parse_tcp_target(&rule.target_url).is_some() {
+        tracing::warn!(
+            "{} {} (host: {}) rejected: tcp rule requires CONNECT",
+            method,
+            raw_path,
+            req_host
+        );
+        let started = std::time::Instant::now();
+        let query = req
+            .uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let response = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        state.logs.record(
+            &group.name,
+            &rule.name,
+            ConnectionLog {
+                time: logs::format_time_local(logs::now_millis()),
+                client_ip: peer.to_string(),
+                method: method.to_string(),
+                host: req_host,
+                path: format!("{raw_path}{query}"),
+                status: response.status().as_u16(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                note: "tcp rule requires CONNECT".to_string(),
+            },
+        );
+        return response;
+    }
+
     tracing::info!(
         "{} {} (host: {}) -> {}",
         method,
@@ -481,6 +529,184 @@ pub async fn handle_on_port(
             duration_ms: started.elapsed().as_millis() as u64,
             note: String::new(),
         },
+    );
+    response
+}
+
+fn record_connect_log(
+    state: &AppState,
+    group: &ProxyGroup,
+    rule_key: &str,
+    peer: IpAddr,
+    sni: &str,
+    authority: &str,
+    status: u16,
+    duration_ms: u64,
+    note: String,
+) {
+    state.logs.record(
+        &group.name,
+        rule_key,
+        ConnectionLog {
+            time: logs::format_time_local(logs::now_millis()),
+            client_ip: peer.to_string(),
+            method: "CONNECT".to_string(),
+            host: sni.to_string(),
+            path: authority.to_string(),
+            status,
+            duration_ms,
+            note,
+        },
+    );
+}
+
+/// Handles a `CONNECT` request: routes on TLS SNI to a `tcp://` sub-rule and
+/// tunnels the connection to the configured target host:port. The CONNECT
+/// request-target is ignored so this cannot be used as an open proxy.
+async fn handle_connect(
+    mut req: Request,
+    state: AppState,
+    port: u16,
+    peer: IpAddr,
+    sni: &str,
+) -> Response<Body> {
+    let authority = req.uri().to_string();
+    let groups = state.proxies.read().unwrap().clone();
+    let Some(group) = groups.iter().find(|g| g.port == port).cloned() else {
+        tracing::warn!(
+            "no web service for port {}: CONNECT {} (sni: {})",
+            port,
+            authority,
+            sni
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let Some(rule) = find_rule(&group, sni).cloned() else {
+        tracing::warn!(
+            "no rule matched: CONNECT {} (sni: {}, port: {}, default: {})",
+            authority,
+            sni,
+            port,
+            group.default_action
+        );
+        let started = std::time::Instant::now();
+        let response = default_response(&group, sni, port);
+        record_connect_log(
+            &state,
+            &group,
+            DEFAULT_RULE_KEY,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            started.elapsed().as_millis() as u64,
+            String::new(),
+        );
+        return response;
+    };
+
+    let Some((target_host, target_port)) = parse_tcp_target(&rule.target_url) else {
+        tracing::warn!(
+            "CONNECT rejected for HTTP rule {} (target: {}, sni: {})",
+            rule.name,
+            rule.target_url,
+            sni
+        );
+        let response = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        record_connect_log(
+            &state,
+            &group,
+            &rule.name,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            0,
+            "CONNECT requires a tcp:// target".to_string(),
+        );
+        return response;
+    };
+
+    // Defense in depth: the management port must never be tunneled.
+    if target_port == LISTEN_PORT {
+        tracing::warn!("CONNECT target port {} is reserved", target_port);
+        let response = StatusCode::FORBIDDEN.into_response();
+        record_connect_log(
+            &state,
+            &group,
+            &rule.name,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            0,
+            "reserved target port".to_string(),
+        );
+        return response;
+    }
+
+    let started = std::time::Instant::now();
+    let backend = match tokio::net::TcpStream::connect((target_host.as_str(), target_port)).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            tracing::error!(
+                "CONNECT {} (sni: {}) to {}:{} failed: {}",
+                authority,
+                sni,
+                target_host,
+                target_port,
+                e
+            );
+            let response = StatusCode::BAD_GATEWAY.into_response();
+            record_connect_log(
+                &state,
+                &group,
+                &rule.name,
+                peer,
+                sni,
+                &authority,
+                response.status().as_u16(),
+                started.elapsed().as_millis() as u64,
+                format!("connect failed: {e}"),
+            );
+            return response;
+        }
+    };
+    tracing::info!(
+        "CONNECT {} (sni: {}) -> {}:{}",
+        authority,
+        sni,
+        target_host,
+        target_port
+    );
+    let client_upgrade = hyper::upgrade::on(&mut req);
+    tokio::spawn(async move {
+        match client_upgrade.await {
+            Ok(upgraded) => {
+                let mut client = TokioIo::new(upgraded);
+                let mut backend = backend;
+                if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut backend).await {
+                    tracing::debug!("CONNECT tunnel closed: {}", e);
+                }
+            }
+            Err(e) => tracing::debug!("CONNECT upgrade failed: {}", e),
+        }
+    });
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+    record_connect_log(
+        &state,
+        &group,
+        &rule.name,
+        peer,
+        sni,
+        &authority,
+        response.status().as_u16(),
+        started.elapsed().as_millis() as u64,
+        String::new(),
     );
     response
 }
@@ -547,6 +773,16 @@ mod tests {
             target_url: "http://127.0.0.1:3000".to_string(),
             rewrite_host: false,
         }
+    }
+
+    #[test]
+    fn parse_tcp_target_reads_host_and_port() {
+        assert_eq!(
+            parse_tcp_target("tcp://127.0.0.1:22"),
+            Some(("127.0.0.1".to_string(), 22))
+        );
+        assert_eq!(parse_tcp_target("http://127.0.0.1:8080"), None);
+        assert_eq!(parse_tcp_target("tcp://127.0.0.1"), None);
     }
 
     #[test]

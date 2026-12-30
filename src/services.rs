@@ -83,9 +83,26 @@ fn normalize_suffix(raw: &str) -> Result<String, &'static str> {
 }
 
 fn valid_target_url(raw: &str) -> bool {
-    match reqwest::Url::parse(raw) {
-        Ok(url) => url.scheme() == "http" && url.host_str().is_some(),
-        Err(_) => false,
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    match url.scheme() {
+        "http" => url.host_str().is_some(),
+        // CONNECT tunnel target: explicit port, no path/query/userinfo, and
+        // never the reserved admin port.
+        "tcp" => {
+            url.host_str().is_some()
+                && url
+                    .port()
+                    .map(|p| p != 0 && p != LISTEN_PORT)
+                    .unwrap_or(false)
+                && url.username().is_empty()
+                && url.password().is_none()
+                && matches!(url.path(), "" | "/")
+                && url.query().is_none()
+                && url.fragment().is_none()
+        }
+        _ => false,
     }
 }
 
@@ -628,13 +645,20 @@ mod tests {
     }
 
     #[test]
-    fn valid_target_url_accepts_only_http_with_host() {
+    fn valid_target_url_accepts_http_and_tcp_targets() {
         assert!(valid_target_url("http://127.0.0.1:8080"));
         assert!(valid_target_url("http://example.com/path?q=1"));
+        assert!(valid_target_url("tcp://127.0.0.1:22"));
+        assert!(valid_target_url("tcp://ssh.internal:2222"));
         assert!(!valid_target_url(""));
         assert!(!valid_target_url("https://example.com"));
         assert!(!valid_target_url("ftp://example.com"));
         assert!(!valid_target_url("http://"));
         assert!(!valid_target_url("not a url"));
+        assert!(!valid_target_url("tcp://127.0.0.1"));
+        assert!(!valid_target_url("tcp://127.0.0.1:0"));
+        assert!(!valid_target_url("tcp://127.0.0.1:7999"));
+        assert!(!valid_target_url("tcp://127.0.0.1:22/path"));
+        assert!(!valid_target_url("tcp://127.0.0.1:22?x=1"));
     }
 }
