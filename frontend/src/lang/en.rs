@@ -28,6 +28,8 @@ pub fn t(key: &str) -> &'static str {
         "tls_cert_hint" => "Each web service owns one listen port and has a common domain suffix, TLS toggle and default action for unmatched requests; TLS loads the ACME certificate by SNI (issue it on the Certificates page first), and default action close rejects unmatched TLS handshakes",
         "add_btn" => "Add",
         "edit_btn" => "Edit",
+        "move_up" => "Move up",
+        "move_down" => "Move down",
         "cancel_btn" => "Cancel",
         "domain_suffix_label" => "Common domain suffix (optional)",
         "domain_suffix_placeholder" => "e.g. test.cn; rules then use subdomains",

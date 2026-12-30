@@ -32,6 +32,11 @@ struct ServiceSettings {
     default_target: String,
 }
 
+#[derive(Serialize)]
+struct MoveRule {
+    direction: &'static str,
+}
+
 #[derive(Clone, Deserialize)]
 struct ConnectionLog {
     time: String,
@@ -147,6 +152,7 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_edit_target = RwSignal::new(String::new());
     let rule_edit_rewrite_host = RwSignal::new(false);
     let rule_edit_error = RwSignal::new(None::<&'static str>);
+    let rule_move_error = RwSignal::new(None::<(String, &'static str)>);
 
     // Per-rule connection logs (hover preview + modal).
     let log_open = RwSignal::new(None::<(String, String)>);
@@ -413,6 +419,38 @@ pub fn ServicesPage() -> impl IntoView {
         });
     };
 
+    let move_rule = move |service_name: String, rule_name: String, direction: &'static str| {
+        rule_move_error.set(None);
+        spawn_local(async move {
+            let body = MoveRule { direction };
+            let req = match Request::post(&format!(
+                "/api/services/{}/rules/{}/move",
+                service_name, rule_name
+            ))
+            .json(&body)
+            {
+                Ok(req) => req,
+                Err(_) => {
+                    rule_move_error.set(Some((service_name, "service_request_failed")));
+                    return;
+                }
+            };
+            match req.send().await {
+                Ok(resp) if resp.ok() => {
+                    reload(services);
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => error_key(&err.error),
+                        Err(_) => "service_request_failed",
+                    };
+                    rule_move_error.set(Some((service_name, key)));
+                }
+                Err(_) => rule_move_error.set(Some((service_name, "service_request_failed"))),
+            }
+        });
+    };
+
     let delete_rule = move |service_name: String, rule_name_value: String| {
         spawn_local(async move {
             if let Ok(resp) = Request::delete(&format!(
@@ -669,6 +707,8 @@ pub fn ServicesPage() -> impl IntoView {
                                     let group_name = p.name.clone();
                                     let group_suffix = p.domain_suffix.clone();
                                     let rules = p.rules.clone();
+                                    let rule_count = p.rules.len();
+                                    let move_err_service = p.name.clone();
                                     view! {
                                         <div class="service-group">
                                             <div class="service-group-header">
@@ -831,15 +871,25 @@ pub fn ServicesPage() -> impl IntoView {
                                                 view! {}.into_any()
                                             }}
                                             <div class="service-group-body">
+                                                {move || match rule_move_error.get() {
+                                                    Some((s, key)) if s == move_err_service => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                                                    _ => view! {}.into_any(),
+                                                }}
                                                 {if rules.is_empty() {
                                                     view! { <div class="rule-empty">{move || i18n.t("no_rules")}</div> }.into_any()
                                                 } else {
                                                     view! {
                                                         <div class="rule-list">
-                                                            {rules.into_iter().map(|r| {
+                                                            {rules.into_iter().enumerate().map(|(idx, r)| {
                                                                 let service_name = group_name.clone();
                                                                 let del_rule_name = r.name.clone();
                                                                 let delete_rule_handler = move |_| delete_rule(service_name.clone(), del_rule_name.clone());
+                                                                let move_up_service = group_name.clone();
+                                                                let move_up_rule = r.name.clone();
+                                                                let move_down_service = group_name.clone();
+                                                                let move_down_rule = r.name.clone();
+                                                                let move_up_disabled = idx == 0;
+                                                                let move_down_disabled = idx + 1 >= rule_count;
                                                                 let log_service = group_name.clone();
                                                                 let log_rule = r.name.clone();
                                                                 let toggle_log_handler = move |_| toggle_logs(log_service.clone(), log_rule.clone());
@@ -932,6 +982,18 @@ pub fn ServicesPage() -> impl IntoView {
                                                                             <button class="btn-secondary" on:click=edit_rule_handler>
                                                                                 {move || i18n.t("edit_btn")}
                                                                             </button>
+                                                                            <button
+                                                                                class="btn-secondary rule-move-btn"
+                                                                                prop:disabled=move_up_disabled
+                                                                                title=move || i18n.t("move_up")
+                                                                                on:click=move |_| move_rule(move_up_service.clone(), move_up_rule.clone(), "up")
+                                                                            >"↑"</button>
+                                                                            <button
+                                                                                class="btn-secondary rule-move-btn"
+                                                                                prop:disabled=move_down_disabled
+                                                                                title=move || i18n.t("move_down")
+                                                                                on:click=move |_| move_rule(move_down_service.clone(), move_down_rule.clone(), "down")
+                                                                            >"↓"</button>
                                                                             <button class="btn-delete" on:click=delete_rule_handler>"✕"</button>
                                                                         </div>
                                                                         {move || if is_editing_rule() {

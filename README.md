@@ -529,6 +529,7 @@ Single Binary (mole-tls)
 │   ├── DELETE /api/services/:name → Delete web service
 │   ├── POST   /api/services/:name/rules → Add sub-rule
 │   ├── PUT    /api/services/:name/rules/:rule_name → Update (or rename) sub-rule
+│   ├── POST   /api/services/:name/rules/:rule_name/move → Move sub-rule up/down
 │   ├── DELETE /api/services/:name/rules/:rule_name → Delete sub-rule
 │   ├── GET    /api/services/:name/rules/:rule_name/logs → List rule connection logs (newest first)
 │   ├── DELETE /api/services/:name/rules/:rule_name/logs → Clear rule connection logs

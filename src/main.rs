@@ -88,6 +88,10 @@ async fn run() {
             delete(services::delete_rule).put(services::update_rule),
         )
         .route(
+            "/api/services/:name/rules/:rule_name/move",
+            post(services::move_rule),
+        )
+        .route(
             "/api/services/:name/rules/:rule_name/logs",
             get(services::list_rule_logs).delete(services::clear_rule_logs),
         )

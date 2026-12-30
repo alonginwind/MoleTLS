@@ -28,6 +28,8 @@ pub fn t(key: &str) -> &'static str {
         "tls_cert_hint" => "每个网络服务独占一个监听端口，可设置通用域名后缀、TLS 开关和未匹配请求的默认动作；启用 TLS 后按 SNI 加载证书管理中申请的证书，默认动作关闭连接会直接拒绝未匹配的 TLS 握手",
         "add_btn" => "添加",
         "edit_btn" => "编辑",
+        "move_up" => "上移",
+        "move_down" => "下移",
         "cancel_btn" => "取消",
         "domain_suffix_label" => "通用域名后缀（可选）",
         "domain_suffix_placeholder" => "例如: test.cn；子规则填写子域名即可",

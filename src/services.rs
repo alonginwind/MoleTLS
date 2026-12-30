@@ -22,6 +22,11 @@ pub struct ServiceSettings {
     pub default_target: String,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct RuleMoveRequest {
+    pub direction: String,
+}
+
 fn validation_error(code: &'static str) -> Response<Body> {
     let status = match code {
         "service_exists" | "port_conflict" | "domain_exists" | "rule_exists" => {
@@ -458,6 +463,44 @@ pub async fn update_rule(
         domain,
         rule.target_url
     );
+    (StatusCode::OK, Json(result)).into_response()
+}
+
+pub async fn move_rule(
+    State(state): State<AppState>,
+    Path((name, rule_name)): Path<(String, String)>,
+    Json(req): Json<RuleMoveRequest>,
+) -> Response<Body> {
+    let direction = req.direction.trim().to_ascii_lowercase();
+    if direction != "up" && direction != "down" {
+        return validation_error("invalid_direction");
+    }
+    let mut proxies = state.proxies.write().unwrap();
+    let Some(pos) = proxies.iter().position(|g| g.name == name) else {
+        return api_error(StatusCode::NOT_FOUND, "service_not_found");
+    };
+    let mut updated = proxies.clone();
+    let Some(rule_pos) = updated[pos].rules.iter().position(|r| r.name == rule_name) else {
+        return api_error(StatusCode::NOT_FOUND, "rule_not_found");
+    };
+    let target = if direction == "up" {
+        rule_pos.checked_sub(1)
+    } else if rule_pos + 1 < updated[pos].rules.len() {
+        Some(rule_pos + 1)
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return (StatusCode::OK, Json(updated[pos].clone())).into_response();
+    };
+    updated[pos].rules.swap(rule_pos, target);
+    if let Err(e) = save_proxies(&updated) {
+        tracing::error!("failed to persist proxies: {}", e);
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+    }
+    let result = updated[pos].clone();
+    *proxies = updated;
+    tracing::info!("rule moved: {} / {} ({})", name, rule_name, direction);
     (StatusCode::OK, Json(result)).into_response()
 }
 

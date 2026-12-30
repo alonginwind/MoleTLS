@@ -583,6 +583,18 @@ body {
     color: white;
 }
 
+.rule-move-btn {
+    padding: 4px 8px;
+}
+
+.rule-move-btn:disabled,
+.rule-move-btn:disabled:hover {
+    background: white;
+    color: #1890ff;
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
 .proxy-form .form-group.suffix,
 .proxy-form .form-group.action {
     flex: 1;
