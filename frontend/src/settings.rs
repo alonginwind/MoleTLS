@@ -71,7 +71,7 @@ pub fn SettingsPage() -> impl IntoView {
                         let is_current = move || i18n.locale.get() == loc;
                         view! {
                             <button
-                                on:click=move |_| i18n.locale.set(loc)
+                                on:click=move |_| i18n.set(loc)
                                 class=move || if is_current() { "lang-btn active" } else { "lang-btn" }
                             >
                                 {loc.name()}

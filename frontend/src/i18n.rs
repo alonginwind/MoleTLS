@@ -1,6 +1,8 @@
 use crate::lang;
 use leptos::prelude::*;
 
+const LOCALE_STORAGE_KEY: &str = "mole_tls_locale";
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Locale {
     Zh,
@@ -18,6 +20,25 @@ impl Locale {
     pub fn all() -> &'static [Locale] {
         &[Locale::Zh, Locale::En]
     }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Locale::Zh => "zh",
+            Locale::En => "en",
+        }
+    }
+
+    fn load() -> Option<Locale> {
+        let storage = web_sys::window()?.local_storage().ok().flatten()?;
+        let code = storage.get_item(LOCALE_STORAGE_KEY).ok()??;
+        Self::all().iter().copied().find(|l| l.code() == code)
+    }
+
+    fn save(self) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(LOCALE_STORAGE_KEY, self.code());
+        }
+    }
 }
 
 pub fn t(key: &str, locale: Locale) -> &'static str {
@@ -33,10 +54,15 @@ pub struct I18n {
 }
 
 impl I18n {
-    pub fn new(locale: Locale) -> Self {
+    pub fn new(default: Locale) -> Self {
         Self {
-            locale: RwSignal::new(locale),
+            locale: RwSignal::new(Locale::load().unwrap_or(default)),
         }
+    }
+
+    pub fn set(&self, locale: Locale) {
+        locale.save();
+        self.locale.set(locale);
     }
 
     pub fn t(&self, key: &str) -> &'static str {
