@@ -140,6 +140,14 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_rewrite_host = RwSignal::new(false);
     let rule_error = RwSignal::new(None::<&'static str>);
 
+    // Inline edit-rule form for one rule at a time: (service name, original rule name).
+    let rule_editing = RwSignal::new(None::<(String, String)>);
+    let rule_edit_name = RwSignal::new(String::new());
+    let rule_edit_host = RwSignal::new(String::new());
+    let rule_edit_target = RwSignal::new(String::new());
+    let rule_edit_rewrite_host = RwSignal::new(false);
+    let rule_edit_error = RwSignal::new(None::<&'static str>);
+
     // Per-rule connection logs (hover preview + modal).
     let log_open = RwSignal::new(None::<(String, String)>);
     let log_preview = RwSignal::new(None::<(String, String)>);
@@ -217,6 +225,11 @@ pub fn ServicesPage() -> impl IntoView {
                     }
                     if rule_service.get().as_deref() == Some(service_name.as_str()) {
                         rule_service.set(None);
+                    }
+                    if rule_editing.get().as_ref().map(|(s, _)| s.as_str())
+                        == Some(service_name.as_str())
+                    {
+                        rule_editing.set(None);
                     }
                     if log_open.get().as_ref().map(|(s, _)| s.as_str())
                         == Some(service_name.as_str())
@@ -346,6 +359,60 @@ pub fn ServicesPage() -> impl IntoView {
         });
     };
 
+    let start_edit_rule = move |service_name: String, rule: ProxyRule| {
+        rule_editing.set(Some((service_name, rule.name.clone())));
+        rule_edit_name.set(rule.name);
+        rule_edit_host.set(rule.host);
+        rule_edit_target.set(rule.target_url);
+        rule_edit_rewrite_host.set(rule.rewrite_host);
+        rule_edit_error.set(None);
+    };
+
+    let save_edit_rule = move |_| {
+        rule_edit_error.set(None);
+        let Some((service_name, original_name)) = rule_editing.get() else {
+            return;
+        };
+        let rule = ProxyRule {
+            name: rule_edit_name.get().trim().to_string(),
+            host: rule_edit_host.get().trim().to_string(),
+            target_url: rule_edit_target.get().trim().to_string(),
+            rewrite_host: rule_edit_rewrite_host.get(),
+        };
+        if rule.name.is_empty() {
+            rule_edit_error.set(Some("rule_name_invalid"));
+            return;
+        }
+        spawn_local(async move {
+            let req = match Request::put(&format!(
+                "/api/services/{}/rules/{}",
+                service_name, original_name
+            ))
+            .json(&rule)
+            {
+                Ok(req) => req,
+                Err(_) => {
+                    rule_edit_error.set(Some("service_request_failed"));
+                    return;
+                }
+            };
+            match req.send().await {
+                Ok(resp) if resp.ok() => {
+                    rule_editing.set(None);
+                    reload(services);
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => error_key(&err.error),
+                        Err(_) => "service_request_failed",
+                    };
+                    rule_edit_error.set(Some(key));
+                }
+                Err(_) => rule_edit_error.set(Some("service_request_failed")),
+            }
+        });
+    };
+
     let delete_rule = move |service_name: String, rule_name_value: String| {
         spawn_local(async move {
             if let Ok(resp) = Request::delete(&format!(
@@ -356,6 +423,11 @@ pub fn ServicesPage() -> impl IntoView {
             .await
             {
                 if resp.ok() {
+                    if rule_editing.get().as_ref()
+                        == Some(&(service_name.clone(), rule_name_value.clone()))
+                    {
+                        rule_editing.set(None);
+                    }
                     if log_open.get().as_ref()
                         == Some(&(service_name.clone(), rule_name_value.clone()))
                     {
@@ -783,6 +855,15 @@ pub fn ServicesPage() -> impl IntoView {
                                                                     log_preview.get().as_ref()
                                                                         == Some(&(preview_check_service.clone(), preview_check_rule.clone()))
                                                                 };
+                                                                let edit_rule_service = group_name.clone();
+                                                                let edit_rule_value = r.clone();
+                                                                let edit_rule_handler = move |_| start_edit_rule(edit_rule_service.clone(), edit_rule_value.clone());
+                                                                let edit_form_service = group_name.clone();
+                                                                let edit_form_rule = r.name.clone();
+                                                                let is_editing_rule = move || {
+                                                                    rule_editing.get().as_ref()
+                                                                        == Some(&(edit_form_service.clone(), edit_form_rule.clone()))
+                                                                };
                                                                 let domain = rule_domain(&group_suffix, &r.host);
                                                                 view! {
                                                                     <div class="rule-entry">
@@ -848,8 +929,75 @@ pub fn ServicesPage() -> impl IntoView {
                                                                                     view! {}.into_any()
                                                                                 }}
                                                                             </div>
+                                                                            <button class="btn-secondary" on:click=edit_rule_handler>
+                                                                                {move || i18n.t("edit_btn")}
+                                                                            </button>
                                                                             <button class="btn-delete" on:click=delete_rule_handler>"✕"</button>
                                                                         </div>
+                                                                        {move || if is_editing_rule() {
+                                                                            view! {
+                                                                                <div class="rule-form">
+                                                                                    <div class="form-group name">
+                                                                                        <label class="form-label">{move || i18n.t("rule_name_label")}</label>
+                                                                                        <input
+                                                                                            class="form-input"
+                                                                                            placeholder=move || i18n.t("rule_name_placeholder")
+                                                                                            prop:value=move || rule_edit_name.get()
+                                                                                            on:input=move |ev| {
+                                                                                                rule_edit_name.set(event_target_value(&ev));
+                                                                                                rule_edit_error.set(None);
+                                                                                            }
+                                                                                        />
+                                                                                    </div>
+                                                                                    <div class="form-group path">
+                                                                                        <label class="form-label">{move || i18n.t("rule_host_label")}</label>
+                                                                                        <input
+                                                                                            class="form-input"
+                                                                                            placeholder=move || i18n.t("rule_host_placeholder")
+                                                                                            prop:value=move || rule_edit_host.get()
+                                                                                            on:input=move |ev| {
+                                                                                                rule_edit_host.set(event_target_value(&ev));
+                                                                                                rule_edit_error.set(None);
+                                                                                            }
+                                                                                        />
+                                                                                    </div>
+                                                                                    <div class="form-group url">
+                                                                                        <label class="form-label">{move || i18n.t("target_url_label")}</label>
+                                                                                        <input
+                                                                                            class="form-input"
+                                                                                            placeholder=move || i18n.t("target_placeholder")
+                                                                                            prop:value=move || rule_edit_target.get()
+                                                                                            on:input=move |ev| {
+                                                                                                rule_edit_target.set(event_target_value(&ev));
+                                                                                                rule_edit_error.set(None);
+                                                                                            }
+                                                                                        />
+                                                                                    </div>
+                                                                                    <div class="form-group rewrite-host">
+                                                                                        <label class="form-checkbox">
+                                                                                            <input
+                                                                                                type="checkbox"
+                                                                                                prop:checked=move || rule_edit_rewrite_host.get()
+                                                                                                on:change=move |ev| rule_edit_rewrite_host.set(event_target_checked(&ev))
+                                                                                            />
+                                                                                            <span>{move || i18n.t("rewrite_host_label")}</span>
+                                                                                        </label>
+                                                                                    </div>
+                                                                                    <button class="btn-primary" on:click=save_edit_rule>
+                                                                                        {move || i18n.t("save_btn")}
+                                                                                    </button>
+                                                                                    <button class="btn-secondary" on:click=move |_| rule_editing.set(None)>
+                                                                                        {move || i18n.t("cancel_btn")}
+                                                                                    </button>
+                                                                                    {move || match rule_edit_error.get() {
+                                                                                        Some(key) => view! { <div class="form-error full-row">{i18n.t(key)}</div> }.into_any(),
+                                                                                        None => view! {}.into_any(),
+                                                                                    }}
+                                                                                </div>
+                                                                            }.into_any()
+                                                                        } else {
+                                                                            view! {}.into_any()
+                                                                        }}
                                                                     </div>
                                                                 }
                                                             }).collect::<Vec<_>>()}

@@ -6,7 +6,7 @@ pub fn Sidebar(page: RwSignal<&'static str>) -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
 
     const MENU_KEYS: [&'static str; 8] = [
-        "status", "ddns", "dns", "services", "tunnels", "certs", "settings", "about",
+        "status", "dns", "ddns", "services", "tunnels", "certs", "settings", "about",
     ];
 
     view! {

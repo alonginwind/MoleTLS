@@ -686,6 +686,12 @@ body {
     flex-basis: 100%;
 }
 
+.rule-entry .rule-form {
+    margin-top: 0;
+    padding: 10px 12px 12px;
+    background: #fffbe6;
+}
+
 .rule-entry {
     border: 1px solid #e8e8e8;
     border-radius: 4px;

@@ -402,6 +402,65 @@ pub async fn add_rule(
     (StatusCode::OK, Json(result)).into_response()
 }
 
+pub async fn update_rule(
+    State(state): State<AppState>,
+    Path((name, rule_name)): Path<(String, String)>,
+    Json(rule): Json<ProxyRule>,
+) -> Response<Body> {
+    let rule = match normalize_rule(rule) {
+        Ok(rule) => rule,
+        Err(code) => return validation_error(code),
+    };
+    let mut proxies = state.proxies.write().unwrap();
+    let Some(pos) = proxies.iter().position(|g| g.name == name) else {
+        return api_error(StatusCode::NOT_FOUND, "service_not_found");
+    };
+    let mut updated = proxies.clone();
+    let pos_group = &updated[pos];
+    let Some(rule_pos) = pos_group.rules.iter().position(|r| r.name == rule_name) else {
+        return api_error(StatusCode::NOT_FOUND, "rule_not_found");
+    };
+    if let Err(code) = validate_rule_domain(pos_group, &rule) {
+        return validation_error(code);
+    }
+    if pos_group
+        .rules
+        .iter()
+        .enumerate()
+        .any(|(i, r)| i != rule_pos && r.name == rule.name)
+    {
+        return api_error(StatusCode::CONFLICT, "rule_exists");
+    }
+    let domain = rule_domain(pos_group, &rule);
+    if pos_group
+        .rules
+        .iter()
+        .enumerate()
+        .any(|(i, r)| i != rule_pos && rule_domain(pos_group, r) == domain)
+    {
+        return api_error(StatusCode::CONFLICT, "domain_exists");
+    }
+    updated[pos].rules[rule_pos] = rule.clone();
+    if let Err(e) = save_proxies(&updated) {
+        tracing::error!("failed to persist proxies: {}", e);
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+    }
+    let result = updated[pos].clone();
+    *proxies = updated;
+    if rule_name != rule.name {
+        state.logs.clear(&name, &rule_name);
+    }
+    tracing::info!(
+        "rule updated: {} / {} -> {} ({} -> {})",
+        name,
+        rule_name,
+        rule.name,
+        domain,
+        rule.target_url
+    );
+    (StatusCode::OK, Json(result)).into_response()
+}
+
 pub async fn delete_rule(
     State(state): State<AppState>,
     Path((name, rule_name)): Path<(String, String)>,

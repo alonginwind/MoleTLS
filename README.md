@@ -528,6 +528,7 @@ Single Binary (mole-tls)
 │   ├── POST   /api/services/:name/settings → Update port/TLS/suffix/default action
 │   ├── DELETE /api/services/:name → Delete web service
 │   ├── POST   /api/services/:name/rules → Add sub-rule
+│   ├── PUT    /api/services/:name/rules/:rule_name → Update (or rename) sub-rule
 │   ├── DELETE /api/services/:name/rules/:rule_name → Delete sub-rule
 │   ├── GET    /api/services/:name/rules/:rule_name/logs → List rule connection logs (newest first)
 │   ├── DELETE /api/services/:name/rules/:rule_name/logs → Clear rule connection logs
