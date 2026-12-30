@@ -925,11 +925,6 @@ pub fn ServicesPage() -> impl IntoView {
                                                                             <span class="rule-name">{r.name.clone()}</span>
                                                                             <span class="proxy-route">{domain}</span>
                                                                             <span class="proxy-target">"→ "{r.target_url.clone()}</span>
-                                                                            {if r.rewrite_host {
-                                                                                view! { <span class="proxy-badge">{move || i18n.t("rewrite_host_badge")}</span> }.into_any()
-                                                                            } else {
-                                                                                view! {}.into_any()
-                                                                            }}
                                                                             <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
                                                                                 <button class="btn-secondary" on:click=toggle_log_handler>
                                                                                     {move || i18n.t("logs_btn")}
