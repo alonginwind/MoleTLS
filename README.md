@@ -584,9 +584,9 @@ localhost:7999/api/*    → Admin API (401 without credentials)
 * (no match)            → Service default action (close: 404 + Connection: close; redirect: 302)
 ```
 
-## Learning Goals
+## Roadmap
 
-This project is built incrementally to learn Rust:
+Implemented milestones:
 
 1. [x] Basic HTTP reverse proxy
 2. [x] Query params & Host header handling
