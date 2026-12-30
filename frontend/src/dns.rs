@@ -1,8 +1,10 @@
+use crate::confirm::ConfirmDeleteDialog;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Deserialize)]
 struct DnsEntryView {
@@ -64,6 +66,7 @@ pub fn DnsPage() -> impl IntoView {
     let edit_token = RwSignal::new(String::new());
     // (translation key, is_success)
     let edit_msg = RwSignal::new(None::<(&'static str, bool)>);
+    let confirm_delete_entry = RwSignal::new(None::<String>);
 
     // Load configured DNS providers on mount.
     Effect::new(move |_| {
@@ -265,9 +268,8 @@ pub fn DnsPage() -> impl IntoView {
                                         move |_| start_edit(name.clone())
                                     };
                                     let delete_handler = {
-                                        let delete_entry = delete_entry;
                                         let name = domain_name.clone();
-                                        move |_| delete_entry(name.clone())
+                                        move |_| confirm_delete_entry.set(Some(name.clone()))
                                     };
                                     let save_handler = {
                                         let save_token = save_token;
@@ -336,6 +338,17 @@ pub fn DnsPage() -> impl IntoView {
                     }
                 }
             }}
+
+            <ConfirmDeleteDialog
+                target=Arc::new(move || confirm_delete_entry.get())
+                on_confirm=Arc::new(move || {
+                    if let Some(domain) = confirm_delete_entry.get_untracked() {
+                        confirm_delete_entry.set(None);
+                        delete_entry(domain);
+                    }
+                })
+                on_cancel=Arc::new(move || confirm_delete_entry.set(None))
+            />
         </div>
     }
 }

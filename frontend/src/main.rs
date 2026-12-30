@@ -1,6 +1,7 @@
 mod about;
 mod auth;
 mod certs;
+mod confirm;
 mod ddns;
 mod dns;
 mod i18n;

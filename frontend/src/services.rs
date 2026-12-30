@@ -1,8 +1,10 @@
+use crate::confirm::ConfirmDeleteDialog;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct ProxyRule {
@@ -153,6 +155,8 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_edit_rewrite_host = RwSignal::new(false);
     let rule_edit_error = RwSignal::new(None::<&'static str>);
     let rule_move_error = RwSignal::new(None::<(String, &'static str)>);
+    let confirm_delete_service = RwSignal::new(None::<String>);
+    let confirm_delete_rule = RwSignal::new(None::<(String, String)>);
 
     // Per-rule connection logs (hover preview + modal).
     let log_open = RwSignal::new(None::<(String, String)>);
@@ -678,7 +682,7 @@ pub fn ServicesPage() -> impl IntoView {
                                     let add_rule_name = p.name.clone();
                                     let add_rule_handler = move |_| start_add_rule(add_rule_name.clone());
                                     let del_group_name = p.name.clone();
-                                    let delete_group_handler = move |_| delete_service(del_group_name.clone());
+                                    let delete_group_handler = move |_| confirm_delete_service.set(Some(del_group_name.clone()));
                                     let default_log_name = p.name.clone();
                                     let toggle_default_logs_handler = move |_| toggle_logs(default_log_name.clone(), String::new());
                                     let default_preview_enter_service = p.name.clone();
@@ -883,7 +887,7 @@ pub fn ServicesPage() -> impl IntoView {
                                                             {rules.into_iter().enumerate().map(|(idx, r)| {
                                                                 let service_name = group_name.clone();
                                                                 let del_rule_name = r.name.clone();
-                                                                let delete_rule_handler = move |_| delete_rule(service_name.clone(), del_rule_name.clone());
+                                                                let delete_rule_handler = move |_| confirm_delete_rule.set(Some((service_name.clone(), del_rule_name.clone())));
                                                                 let move_up_service = group_name.clone();
                                                                 let move_up_rule = r.name.clone();
                                                                 let move_down_service = group_name.clone();
@@ -1218,6 +1222,32 @@ pub fn ServicesPage() -> impl IntoView {
                     </div>
                 }.into_any()
             }}
+
+            <ConfirmDeleteDialog
+                target=Arc::new(move || confirm_delete_service.get())
+                on_confirm=Arc::new(move || {
+                    if let Some(name) = confirm_delete_service.get_untracked() {
+                        confirm_delete_service.set(None);
+                        delete_service(name);
+                    }
+                })
+                on_cancel=Arc::new(move || confirm_delete_service.set(None))
+            />
+
+            <ConfirmDeleteDialog
+                target=Arc::new(move || {
+                    confirm_delete_rule
+                        .get()
+                        .map(|(service, rule)| format!("{} · {}", service, rule))
+                })
+                on_confirm=Arc::new(move || {
+                    if let Some((service, rule)) = confirm_delete_rule.get_untracked() {
+                        confirm_delete_rule.set(None);
+                        delete_rule(service, rule);
+                    }
+                })
+                on_cancel=Arc::new(move || confirm_delete_rule.set(None))
+            />
         </div>
     }
 }

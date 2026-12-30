@@ -1,8 +1,10 @@
+use crate::confirm::ConfirmDeleteDialog;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,6 +99,7 @@ pub fn CertsPage() -> impl IntoView {
     let log_preview = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<AcmeLog>::new());
     let log_error = RwSignal::new(None::<&'static str>);
+    let confirm_delete_domain = RwSignal::new(None::<String>);
 
     // Load ACME settings and certificate domains on mount.
     Effect::new(move |_| {
@@ -475,9 +478,8 @@ pub fn CertsPage() -> impl IntoView {
                                         move |_| issue_domain(name.clone())
                                     };
                                     let delete_handler = {
-                                        let delete_domain = delete_domain;
                                         let name = domain_name.clone();
-                                        move |_| delete_domain(name.clone())
+                                        move |_| confirm_delete_domain.set(Some(name.clone()))
                                     };
                                     let log_toggle_domain = domain_name.clone();
                                     let toggle_log_handler = move |_| toggle_logs(log_toggle_domain.clone());
@@ -645,5 +647,16 @@ pub fn CertsPage() -> impl IntoView {
                 </div>
             }.into_any()
         }}
+
+        <ConfirmDeleteDialog
+            target=Arc::new(move || confirm_delete_domain.get())
+            on_confirm=Arc::new(move || {
+                if let Some(domain) = confirm_delete_domain.get_untracked() {
+                    confirm_delete_domain.set(None);
+                    delete_domain(domain);
+                }
+            })
+            on_cancel=Arc::new(move || confirm_delete_domain.set(None))
+        />
     }
 }

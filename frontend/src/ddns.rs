@@ -1,8 +1,10 @@
+use crate::confirm::ConfirmDeleteDialog;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -95,6 +97,7 @@ pub fn DdnsPage() -> impl IntoView {
     let log_preview = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<DdnsLog>::new());
     let log_error = RwSignal::new(None::<&'static str>);
+    let confirm_delete_record = RwSignal::new(None::<String>);
 
     let load_logs = move |domain: String| {
         log_entries.set(Vec::new());
@@ -455,9 +458,8 @@ pub fn DdnsPage() -> impl IntoView {
                                         move |_| toggle_record(name.clone(), enabled)
                                     };
                                     let delete_handler = {
-                                        let delete_record = delete_record;
                                         let name = domain_name.clone();
-                                        move |_| delete_record(name.clone())
+                                        move |_| confirm_delete_record.set(Some(name.clone()))
                                     };
                                     let log_toggle_domain = domain_name.clone();
                                     let toggle_log_handler = move |_| toggle_logs(log_toggle_domain.clone());
@@ -631,5 +633,16 @@ pub fn DdnsPage() -> impl IntoView {
                 </div>
             }.into_any()
         }}
+
+        <ConfirmDeleteDialog
+            target=Arc::new(move || confirm_delete_record.get())
+            on_confirm=Arc::new(move || {
+                if let Some(domain) = confirm_delete_record.get_untracked() {
+                    confirm_delete_record.set(None);
+                    delete_record(domain);
+                }
+            })
+            on_cancel=Arc::new(move || confirm_delete_record.set(None))
+        />
     }
 }

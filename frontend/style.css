@@ -773,6 +773,44 @@ body {
     padding: 20px;
 }
 
+.confirm-modal {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+    padding: 18px 20px 14px;
+    width: 380px;
+    max-width: 90vw;
+    box-sizing: border-box;
+}
+
+.confirm-title {
+    font-size: 15px;
+    font-weight: 500;
+    color: #333;
+    margin-bottom: 8px;
+}
+
+.confirm-message {
+    font-size: 13px;
+    color: #555;
+    line-height: 1.5;
+}
+
+.confirm-target {
+    font-size: 13px;
+    color: #333;
+    font-weight: 500;
+    margin-top: 6px;
+    word-break: break-all;
+}
+
+.confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+}
+
 .log-modal {
     background: #fff;
     border-radius: 8px;

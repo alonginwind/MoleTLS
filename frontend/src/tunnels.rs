@@ -1,8 +1,10 @@
+use crate::confirm::ConfirmDeleteDialog;
 use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Deserialize)]
@@ -113,6 +115,7 @@ pub fn TunnelsPage() -> impl IntoView {
     let log_preview = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<StunLog>::new());
     let log_error = RwSignal::new(None::<&'static str>);
+    let confirm_delete_tunnel = RwSignal::new(None::<String>);
 
     let load_logs = move |name: String| {
         let target = name.clone();
@@ -604,7 +607,7 @@ pub fn TunnelsPage() -> impl IntoView {
                                             </div>
                                             <button
                                                 class="btn-delete"
-                                                on:click=move |_| delete_tunnel(del_name.clone())
+                                                on:click=move |_| confirm_delete_tunnel.set(Some(del_name.clone()))
                                             >
                                                 "✕"
                                             </button>
@@ -677,6 +680,17 @@ pub fn TunnelsPage() -> impl IntoView {
                     </div>
                 }.into_any()
             }}
+
+            <ConfirmDeleteDialog
+                target=Arc::new(move || confirm_delete_tunnel.get())
+                on_confirm=Arc::new(move || {
+                    if let Some(name) = confirm_delete_tunnel.get_untracked() {
+                        confirm_delete_tunnel.set(None);
+                        delete_tunnel(name);
+                    }
+                })
+                on_cancel=Arc::new(move || confirm_delete_tunnel.set(None))
+            />
         </div>
     }
 }
