@@ -544,6 +544,10 @@ body {
     margin-right: 12px;
 }
 
+.proxy-item .log-btn-wrap {
+    margin-right: 8px;
+}
+
 .btn-delete {
     padding: 4px 12px;
     background: white;
@@ -646,7 +650,7 @@ body {
 .rule-item {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     padding: 8px 12px;
     background: white;
     border: 1px solid #e8e8e8;
@@ -782,7 +786,7 @@ body {
     font-weight: 400;
 }
 
-.log-modal-list {
+.log-list.log-modal-list {
     flex: 1;
     max-height: none;
     min-height: 120px;
@@ -810,7 +814,7 @@ body {
 
 .rule-logs-actions {
     display: flex;
-    gap: 6px;
+    gap: 8px;
 }
 
 .log-list {
