@@ -1,6 +1,7 @@
 // DNS-01 challenge helpers: provider abstraction and shared TXT propagation check.
 
 pub mod cloudflare;
+pub mod settings;
 
 use serde_json::Value;
 use std::time::Duration;

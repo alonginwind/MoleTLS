@@ -10,7 +10,6 @@ struct CertsResponse {
     directory_url: String,
     has_eab_kid: bool,
     has_eab_hmac_key: bool,
-    has_cf_api_token: bool,
     domains: Vec<DomainView>,
 }
 
@@ -39,7 +38,6 @@ struct UpdateSettings {
     directory_url: String,
     eab_kid: Option<String>,
     eab_hmac_key: Option<String>,
-    cf_api_token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -88,7 +86,6 @@ pub fn CertsPage() -> impl IntoView {
     let directory_url = RwSignal::new(String::new());
     let eab_kid = RwSignal::new(String::new());
     let eab_hmac_key = RwSignal::new(String::new());
-    let cf_api_token = RwSignal::new(String::new());
     let new_domain = RwSignal::new(String::new());
     // (translation key, is_success)
     let settings_msg = RwSignal::new(None::<(&'static str, bool)>);
@@ -299,12 +296,10 @@ pub fn CertsPage() -> impl IntoView {
                     ev.prevent_default();
                     let kid = eab_kid.get().trim().to_string();
                     let eab_key = eab_hmac_key.get().trim().to_string();
-                    let cf_token = cf_api_token.get().trim().to_string();
                     let payload = UpdateSettings {
                         directory_url: directory_url.get().trim().to_string(),
                         eab_kid: if kid.is_empty() { None } else { Some(kid) },
                         eab_hmac_key: if eab_key.is_empty() { None } else { Some(eab_key) },
-                        cf_api_token: if cf_token.is_empty() { None } else { Some(cf_token) },
                     };
                     settings_msg.set(None);
                     spawn_local(async move {
@@ -327,7 +322,6 @@ pub fn CertsPage() -> impl IntoView {
                                 directory_url.set(info.directory_url.clone());
                                 eab_kid.set(String::new());
                                 eab_hmac_key.set(String::new());
-                                cf_api_token.set(String::new());
                                 data.set(Some(info));
                             }
                             settings_msg.set(Some(("settings_saved", true)));
@@ -388,26 +382,6 @@ pub fn CertsPage() -> impl IntoView {
                             settings_msg.set(None);
                         }
                     />
-                </div>
-                <div class="form-group">
-                    <label class="form-label">{move || i18n.t("cf_api_token")}</label>
-                    <input
-                        type="password"
-                        class="form-input"
-                        placeholder=move || {
-                            if data.get().map(|d| d.has_cf_api_token).unwrap_or(false) {
-                                i18n.t("secret_configured_placeholder")
-                            } else {
-                                i18n.t("cf_api_token_placeholder")
-                            }
-                        }
-                        prop:value=move || cf_api_token.get()
-                        on:input=move |ev| {
-                            cf_api_token.set(event_target_value(&ev));
-                            settings_msg.set(None);
-                        }
-                    />
-                    <span class="cert-hint">{move || i18n.t("cf_api_token_hint")}</span>
                 </div>
                 {move || match settings_msg.get() {
                     Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),

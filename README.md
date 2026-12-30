@@ -16,6 +16,7 @@
 - ACME (RFC 8555) certificate automation with configurable directory + EAB and Cloudflare DNS-01 validation
 - Per-service listen port; TLS-enabled services terminate HTTPS using the domain's SNI certificate and apply the default action to unmatched SNI
 - STUN TCP NAT traversal (IPv4, NAT1 / full-cone NAT) with automatic mapping refresh and reconnect
+- DDNS: periodically detects the public IPv4 over HTTPS and keeps Cloudflare `A` records in sync, updating only when the address changes
 - Header passthrough with Host override
 - Query string preservation
 - Connection pooling (reuse HTTP client)
@@ -172,7 +173,54 @@ Example: updating a Cloudflare Page Rule redirect port directly via the API:
 ```
 
 This only updates the redirect port; updating a DNS `A` record (DDNS) for the target hostname
-is a separate Cloudflare API call and can be handled by a Cloudflare Worker webhook instead.
+is a separate Cloudflare API call and is handled by the built-in DDNS page below (or by a
+Cloudflare Worker webhook).
+
+### DNS providers
+
+Open the DNS 服务商 (DNS Providers) page to add a DNS provider entry per domain
+(choose the provider, currently only Cloudflare, and fill in its API token with
+`Zone:DNS:Edit` permission). ACME DNS-01 validation and DDNS pick the entry whose domain
+is the longest suffix match for the certificate / record domain (for example an
+`example.com` entry covers `home.example.com` and `*.example.com`).
+
+Entries are persisted to `dns.json` (0600) in the working directory and tokens are
+write-only through the API: `GET /api/dns` only reports `has_cf_api_token`, and leaving
+the token empty on update keeps the stored value.
+
+### DDNS
+
+Open the DDNS 动态域名 page to keep a Cloudflare `A` record pointed at this host's public
+IPv4 address:
+
+- Add a record with the hostname (single host or wildcard such as `*.example.com`) and an
+  optional **Proxied** (orange cloud) switch; the Cloudflare API token comes from the DNS
+  provider entry matching the record's domain.
+- Every 5 minutes (plus on add and on "立即检测") MoleTLS probes the public IPv4 over HTTPS
+  using the probe endpoints configured on the DDNS page (editable, one `http`/`https` URL per
+  line, ordered, with a 10-second timeout per endpoint; the first valid IPv4 answer wins).
+  Defaults: `https://api.ipify.org`, `https://www.cloudflare.com/cdn-cgi/trace` and
+  `https://ipv4.icanhazip.com`. Each response may be a plain IPv4 body or a `cdn-cgi/trace`
+  style body containing an `ip=` line.
+- It compares the probed IPv4 (and the record's Proxied flag) with the last successfully
+  synced state kept in memory. Unchanged rounds make no Cloudflare API requests at all.
+  When it changed (or on the first check after startup), it looks up the zone by name
+  and the existing `A` record via the Cloudflare API, caches their ids, and updates (or
+  creates when missing) the record; later changes are pushed directly by id without
+  re-listing records. Failed writes clear the cached ids so the next round rediscovers
+  the record. The update is logged. Clicking "立即检测" forces a sync regardless of the
+  local unchanged-state shortcut.
+- Probe or API failures keep the existing DNS record untouched, show the error on the page
+  and in the record log, and are retried on the next round (or via "立即检测").
+- With Proxied enabled Cloudflare only accepts HTTP/HTTPS ports (e.g. 80/443/8080/8443), so
+  a custom reverse-proxy port needs Proxied disabled and a Cloudflare redirect rule.
+
+Records are persisted to `ddns.json` (0600) and the probe endpoints to `ddns_probes.json`
+(0600), both restored on startup; the Cloudflare token
+is never echoed back by GET. Each record keeps an in-memory log (last 1000 entries) covering
+probe results, record creation/updates and failures; hover the 日志 button for a preview or
+click it to open, refresh or clear the full log. Records can be paused/resumed, checked
+immediately or deleted from the page.
 
 ### Self-update
 
@@ -188,21 +236,23 @@ protected by the same admin authentication as the rest of `/api/*`.
 ### ACME certificates
 
 Open the 证书管理 (Certificates) page to configure the ACME directory URL, optional EAB
-credentials (key ID + HMAC key, needed by some CAs such as FreeSSL/TrustAsia), the Cloudflare
-API token and certificate domains, then click "申请/续期" to issue or renew. Existing
+credentials (key ID + HMAC key, needed by some CAs such as FreeSSL/TrustAsia) and certificate
+domains, then click "申请/续期" to issue or renew (the Cloudflare token comes from the
+DNS provider entry matching the domain). Existing
 certificates are also renewed automatically when they have less than 2 days left (checked
 every 12 hours). Wildcard domains (`*.example.com`) are supported through DNS-01. Certificates are stored under
 `certs/<domain>/fullchain.pem` and `certs/<domain>/privkey.pem` (wildcards use `_` in place
 of `*`, e.g. `certs/_.example.com/`); the ACME account key lives in `certs/account_key.pem`
-and settings (including the EAB Key ID, EAB HMAC key and Cloudflare token) in
+and settings (including the EAB Key ID and EAB HMAC key) in
 `certs/config.json` with owner-only permissions. EAB credentials and secrets are write-only
-through the API: responses only report `has_eab_kid` / `has_eab_hmac_key` /
-`has_cf_api_token`, and leaving those fields empty on save keeps the stored value. Restrict
+through the API: responses only report `has_eab_kid` / `has_eab_hmac_key`, and leaving those
+fields empty on save keeps the stored value. Restrict
 the Cloudflare token to `Zone:DNS:Edit` for the required zone(s).
 
 DNS-01 validation via Cloudflare requires:
 
-- A Cloudflare API token with `Zone:DNS:Edit` permission stored in the settings.
+- A Cloudflare API token with `Zone:DNS:Edit` permission in a DNS provider entry matching
+  the domain (DNS providers page).
 - The domain's DNS zone hosted on Cloudflare. During issuance MoleTLS creates a temporary
   `_acme-challenge.<domain>` TXT record (for `*.example.com` this is `_acme-challenge.example.com`),
   waits for it to propagate, lets the CA validate, then removes the record. No inbound port
@@ -305,13 +355,29 @@ curl -u admin:newsecret -X POST http://localhost:7999/api/account \
   -d '{"current_password":"newsecret","username":"admin","new_password":"newsecret2"}'
 # Use -u admin:newsecret2 from now on
 
+# List per-domain DNS provider entries (tokens are never returned)
+curl -u admin:newsecret http://localhost:7999/api/dns
+
+# Add a Cloudflare DNS provider entry for a domain
+curl -u admin:newsecret -X POST http://localhost:7999/api/dns/entries \
+  -H 'Content-Type: application/json' \
+  -d '{"domain":"example.com","provider":"cloudflare","cf_api_token":"cf-token"}'
+
+# Update the token of a domain entry (empty keeps the stored value)
+curl -u admin:newsecret -X POST http://localhost:7999/api/dns/entries/example.com \
+  -H 'Content-Type: application/json' \
+  -d '{"cf_api_token":"new-cf-token"}'
+
+# Delete a domain entry
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/dns/entries/example.com
+
 # Show ACME settings and certificate domains
 curl -u admin:newsecret http://localhost:7999/api/certs
 
 # Update ACME settings (empty/omitted secret fields keep their stored values)
 curl -u admin:newsecret -X POST http://localhost:7999/api/certs/settings \
   -H 'Content-Type: application/json' \
-  -d '{"directory_url":"https://acme.freessl.cn/directory","eab_kid":"kid","eab_hmac_key":"hmac","cf_api_token":"cf-token"}'
+  -d '{"directory_url":"https://acme.freessl.cn/directory","eab_kid":"kid","eab_hmac_key":"hmac"}'
 
 # Add a certificate domain
 curl -u admin:newsecret -X POST http://localhost:7999/api/certs/domains \
@@ -323,6 +389,26 @@ curl -u admin:newsecret -X POST http://localhost:7999/api/certs/domains/kk.test.
 
 # Delete a certificate domain and its stored certificate
 curl -u admin:newsecret -X DELETE http://localhost:7999/api/certs/domains/kk.test.cn
+
+# List DDNS records and their sync status (tokens are never returned)
+curl -u admin:newsecret http://localhost:7999/api/ddns
+
+# Add a DDNS record (Cloudflare A record for home.example.com)
+curl -u admin:newsecret -X POST http://localhost:7999/api/ddns/records \
+  -H 'Content-Type: application/json' \
+  -d '{"domain":"home.example.com","proxied":false}'
+
+# List or update the public IP probe endpoints (one URL per entry, ordered)
+curl -u admin:newsecret http://localhost:7999/api/ddns/probes
+curl -u admin:newsecret -X POST http://localhost:7999/api/ddns/probes \
+  -H 'Content-Type: application/json' \
+  -d '{"probes":["https://api.ipify.org","https://www.cloudflare.com/cdn-cgi/trace"]}'
+
+# Trigger an immediate public IP probe + A record sync, pause the record, delete it
+curl -u admin:newsecret -X POST http://localhost:7999/api/ddns/records/home.example.com/check
+curl -u admin:newsecret -X POST http://localhost:7999/api/ddns/records/home.example.com \
+  -H 'Content-Type: application/json' -d '{"enabled":false}'
+curl -u admin:newsecret -X DELETE http://localhost:7999/api/ddns/records/home.example.com
 
 # Current version
 curl -u admin:newsecret http://localhost:7999/api/version
@@ -382,9 +468,11 @@ MoleTLS/
 │   ├── tls.rs          # SNI certificate resolver for HTTPS listeners
 │   ├── listeners.rs    # Dynamic per-port HTTP/TLS proxy listeners
 │   ├── stun.rs         # STUN TCP NAT traversal rules + runtime
+│   ├── ddns.rs         # DDNS background sync (HTTPS public IP probe + Cloudflare A records)
 │   ├── dns.rs          # DNS-01 provider abstraction + TXT propagation check
 │   ├── dns/
-│   │   └── cloudflare.rs # Cloudflare DNS provider
+│   │   ├── cloudflare.rs # Cloudflare DNS provider
+│   │   └── settings.rs # Per-domain DNS provider settings (/api/dns)
 │   ├── proxy.rs        # AppState + proxy config + per-port forwarding
 │   ├── logs.rs         # Per-rule in-memory connection logs
 │   ├── services.rs     # /api/services handlers
@@ -402,6 +490,8 @@ MoleTLS/
 │       ├── services.rs # Proxy config management page
 │       ├── tunnels.rs  # STUN NAT traversal page
 │       ├── certs.rs    # ACME certificate management page
+│       ├── ddns.rs     # DDNS dynamic domain management page
+│       ├── dns.rs      # DNS provider settings page
 │       ├── settings.rs # Settings page
 │       ├── about.rs    # About page (version + self-update)
 │       ├── status.rs   # Status page
@@ -417,8 +507,9 @@ MoleTLS/
 ```
 
 Runtime files (working directory): `account.json` for the admin account, `proxies.json` for
-web services and sub-rules, `tunnels.json` for STUN tunnel rules and `certs/` for ACME config,
-account key and issued certificates.
+web services and sub-rules, `tunnels.json` for STUN tunnel rules, `ddns.json` for DDNS records,
+`ddns_probes.json` for the custom public IP probe endpoints, `dns.json` for per-domain DNS
+provider entries and `certs/` for ACME config, account key and issued certificates.
 
 ## Architecture
 
@@ -447,13 +538,26 @@ Single Binary (mole-tls)
 │   ├── DELETE /api/tunnels/:name → Delete STUN tunnel rule
 │   ├── GET    /api/tunnels/:name/logs → List STUN tunnel logs (newest first)
 │   ├── DELETE /api/tunnels/:name/logs → Clear STUN tunnel logs
+│   ├── GET    /api/ddns         → List DDNS records + sync status
+│   ├── GET    /api/ddns/probes  → Get the public IP probe endpoints
+│   ├── POST   /api/ddns/probes  → Replace the public IP probe endpoints
+│   ├── POST   /api/ddns/records → Add DDNS record
+│   ├── POST   /api/ddns/records/:domain → Update DDNS record (enable/proxied)
+│   ├── DELETE /api/ddns/records/:domain → Delete DDNS record
+│   ├── POST   /api/ddns/records/:domain/check → Probe public IP and sync now
+│   ├── GET    /api/ddns/records/:domain/logs → List DDNS record logs (newest first)
+│   ├── DELETE /api/ddns/records/:domain/logs → Clear DDNS record logs
+│   ├── GET    /api/dns          → List DNS provider entries (tokens masked)
+│   ├── POST   /api/dns/entries  → Add DNS provider entry (domain + provider + token)
+│   ├── POST   /api/dns/entries/:domain → Update entry token
+│   ├── DELETE /api/dns/entries/:domain → Delete entry
 │   ├── GET    /api/account      → Current account name
 │   ├── POST   /api/account      → Update username/password
 │   ├── GET    /api/certs        → ACME settings + certificate domain status
-│   ├── POST   /api/certs/settings → Update directory URL / EAB / Cloudflare token
+│   ├── POST   /api/certs/settings → Update directory URL / EAB
 │   ├── POST   /api/certs/domains → Add certificate domain
 │   ├── DELETE /api/certs/domains/:domain → Remove domain + stored cert
-│   └── POST   /api/certs/domains/:domain/issue → Issue/renew via ACME DNS-01 (Cloudflare)
+│   └── POST   /api/certs/domains/:domain/issue → Issue/renew via ACME DNS-01 (provider token by domain)
 └── Per-Port Reverse Proxy Listeners (HTTP / HTTPS with SNI)
 
 Request Flow:
@@ -480,6 +584,7 @@ This project is built incrementally to learn Rust:
 10. [x] Authentication (admin login for management API)
 11. [x] Tunnel (STUN TCP NAT traversal, NAT1)
 12. [x] ACME certificate automation (Cloudflare DNS-01)
+13. [x] DDNS (HTTPS public IP probe + Cloudflare A records)
 
 ## License
 

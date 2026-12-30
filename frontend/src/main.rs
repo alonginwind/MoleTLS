@@ -1,6 +1,8 @@
 mod about;
 mod auth;
 mod certs;
+mod ddns;
+mod dns;
 mod i18n;
 mod lang;
 mod services;
@@ -12,6 +14,8 @@ mod tunnels;
 use about::AboutPage;
 use auth::{Auth, LoginPage};
 use certs::CertsPage;
+use ddns::DdnsPage;
+use dns::DnsPage;
 use i18n::{I18n, Locale};
 use leptos::prelude::*;
 use services::ServicesPage;
@@ -21,7 +25,9 @@ use status::StatusPage;
 use tunnels::TunnelsPage;
 
 const PAGE_STORAGE_KEY: &str = "mole_tls_page";
-const PAGES: [&'static str; 6] = ["status", "services", "tunnels", "certs", "settings", "about"];
+const PAGES: [&'static str; 8] = [
+    "status", "services", "tunnels", "certs", "ddns", "dns", "settings", "about",
+];
 
 fn load_page() -> &'static str {
     web_sys::window()
@@ -67,6 +73,8 @@ fn App() -> impl IntoView {
                             "services" => view! { <ServicesPage /> }.into_any(),
                             "tunnels" => view! { <TunnelsPage /> }.into_any(),
                             "certs" => view! { <CertsPage /> }.into_any(),
+                            "ddns" => view! { <DdnsPage /> }.into_any(),
+                            "dns" => view! { <DnsPage /> }.into_any(),
                             "settings" => view! { <SettingsPage /> }.into_any(),
                             "about" => view! { <AboutPage /> }.into_any(),
                             _ => view! {}.into_any(),

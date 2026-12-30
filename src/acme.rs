@@ -1,6 +1,7 @@
 // ACME (RFC 8555) certificate automation: Cloudflare DNS-01 validation, issuance and management API.
 
 use crate::api::api_error;
+use crate::dns::settings::{DnsProviderKind, DnsState};
 use crate::logs::{format_time_local, log_entry, LogBuffer, LogEntry};
 use crate::proxy::AppState;
 use crate::storage::write_atomic;
@@ -60,7 +61,6 @@ pub struct AcmeConfig {
     pub directory_url: String,
     pub eab_kid: String,
     pub eab_hmac_key: String,
-    pub cf_api_token: String,
     pub domains: Vec<String>,
 }
 
@@ -70,7 +70,6 @@ impl Default for AcmeConfig {
             directory_url: String::new(),
             eab_kid: String::new(),
             eab_hmac_key: String::new(),
-            cf_api_token: String::new(),
             domains: Vec::new(),
         }
     }
@@ -828,9 +827,9 @@ pub async fn renewal_loop(state: AppState) {
 async fn renew_due_certificates(state: &AppState) {
     {
         let config = state.acme.config.read().unwrap();
-        if config.directory_url.trim().is_empty() || config.cf_api_token.trim().is_empty() {
+        if config.directory_url.trim().is_empty() || !state.dns.has_entries() {
             tracing::debug!(
-                "ACME auto-renewal skipped: directory URL or Cloudflare API token not configured"
+                "ACME auto-renewal skipped: directory URL or DNS provider not configured"
             );
             return;
         }
@@ -875,7 +874,7 @@ async fn renew_due_certificates(state: &AppState) {
                     .map(|ts| ts - now_unix() < RENEW_BEFORE_SECS)
                     .unwrap_or(false);
             if still_due {
-                Some(run_issuance(&state.acme, &domain).await)
+                Some(run_issuance(&state.acme, &state.dns, &domain).await)
             } else {
                 None
             }
@@ -903,27 +902,36 @@ async fn renew_due_certificates(state: &AppState) {
     }
 }
 
-async fn run_issuance(state: &AcmeState, domain: &str) -> Result<(), String> {
+async fn run_issuance(
+    state: &AcmeState,
+    dns_settings: &DnsState,
+    domain: &str,
+) -> Result<(), String> {
     let log = IssueLog { state, domain };
-    let (directory_url, eab_kid, eab_hmac_key, cf_api_token) = {
+    let (directory_url, eab_kid, eab_hmac_key) = {
         let config = state.config.read().unwrap();
         (
             config.directory_url.trim().to_string(),
             config.eab_kid.trim().to_string(),
             config.eab_hmac_key.trim().to_string(),
-            config.cf_api_token.trim().to_string(),
         )
     };
     if directory_url.is_empty() {
         return Err("ACME directory URL is not configured".to_string());
     }
-    if cf_api_token.is_empty() {
-        return Err("Cloudflare API token is not configured".to_string());
-    }
-    log.info(format!("ordering certificate via {directory_url}"));
-    let dns = crate::dns::DnsProvider::Cloudflare {
-        api_token: cf_api_token,
+    let Some(entry) = dns_settings.provider_for(domain) else {
+        return Err(format!("No DNS provider configured for {domain}"));
     };
+    let dns = match entry.provider {
+        DnsProviderKind::Cloudflare => {
+            let api_token = entry.cf_api_token.trim().to_string();
+            if api_token.is_empty() {
+                return Err("Cloudflare API token is not configured".to_string());
+            }
+            crate::dns::DnsProvider::Cloudflare { api_token }
+        }
+    };
+    log.info(format!("ordering certificate via {directory_url}"));
     let mut session = AcmeSession::new(&directory_url, eab_kid, eab_hmac_key, log).await?;
     session.ensure_account().await?;
     let order = session.new_order(domain).await?;
@@ -954,7 +962,6 @@ pub struct CertsResponse {
     pub directory_url: String,
     pub has_eab_kid: bool,
     pub has_eab_hmac_key: bool,
-    pub has_cf_api_token: bool,
     pub domains: Vec<DomainView>,
 }
 
@@ -965,7 +972,6 @@ pub struct UpdateSettingsRequest {
     // secrets are never echoed back.
     pub eab_kid: Option<String>,
     pub eab_hmac_key: Option<String>,
-    pub cf_api_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1026,13 +1032,12 @@ fn build_response(state: &AcmeState) -> CertsResponse {
         directory_url: config.directory_url,
         has_eab_kid: !config.eab_kid.is_empty(),
         has_eab_hmac_key: !config.eab_hmac_key.is_empty(),
-        has_cf_api_token: !config.cf_api_token.is_empty(),
         domains,
     }
 }
 
 /// Lower-cases and validates a DNS hostname; rejects wildcards, paths and invalid labels.
-fn normalize_domain(raw: &str) -> Option<String> {
+pub(crate) fn normalize_domain(raw: &str) -> Option<String> {
     let domain = raw.trim().trim_end_matches('.').to_ascii_lowercase();
     if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
         return None;
@@ -1083,12 +1088,6 @@ pub async fn update_settings(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string);
-    let new_cf_api_token = req
-        .cf_api_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
     let save_result = {
         let mut config = state.acme.config.write().unwrap();
         let mut candidate = config.clone();
@@ -1109,9 +1108,6 @@ pub async fn update_settings(
         }
         if let Some(key) = new_eab_hmac_key {
             candidate.eab_hmac_key = key;
-        }
-        if let Some(token) = new_cf_api_token {
-            candidate.cf_api_token = token;
         }
         let result = candidate.save();
         if result.is_ok() {
@@ -1212,11 +1208,12 @@ pub async fn issue_cert(
     // dropped when the browser request disconnects, which would silently
     // abort issuance halfway through.
     let acme = state.acme.clone();
+    let dns_settings = state.dns.clone();
     let task_domain = domain.clone();
     tokio::spawn(async move {
         let result = {
             let _guard = acme.issue_lock.lock().await;
-            run_issuance(&acme, &task_domain).await
+            run_issuance(&acme, &dns_settings, &task_domain).await
         };
         {
             let mut status = acme.status.write().unwrap();

@@ -2,6 +2,7 @@ mod acme;
 mod api;
 mod assets;
 mod auth;
+mod ddns;
 mod dns;
 mod listeners;
 mod logs;
@@ -53,6 +54,9 @@ async fn run() {
     let renewal_state = state.clone();
     tokio::spawn(async move { acme::renewal_loop(renewal_state).await });
 
+    let ddns_state = state.clone();
+    tokio::spawn(async move { ddns::run_loop(ddns_state).await });
+
     let public_routes = Router::new()
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
@@ -95,6 +99,27 @@ async fn run() {
         .route(
             "/api/tunnels/:name/logs",
             get(stun::list_tunnel_logs).delete(stun::clear_tunnel_logs),
+        )
+        .route("/api/ddns", get(ddns::list_records))
+        .route(
+            "/api/ddns/probes",
+            get(ddns::get_probes).post(ddns::update_probes),
+        )
+        .route("/api/ddns/records", post(ddns::add_record))
+        .route(
+            "/api/ddns/records/:domain",
+            post(ddns::update_record).delete(ddns::delete_record),
+        )
+        .route("/api/ddns/records/:domain/check", post(ddns::check_record))
+        .route(
+            "/api/ddns/records/:domain/logs",
+            get(ddns::list_record_logs).delete(ddns::clear_record_logs),
+        )
+        .route("/api/dns", get(dns::settings::list_entries))
+        .route("/api/dns/entries", post(dns::settings::add_entry))
+        .route(
+            "/api/dns/entries/:domain",
+            post(dns::settings::update_entry).delete(dns::settings::delete_entry),
         )
         .route(
             "/api/account",

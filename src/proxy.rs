@@ -2,6 +2,8 @@
 
 use crate::acme::AcmeState;
 use crate::auth::{Account, AuthState};
+use crate::ddns::DdnsState;
+use crate::dns::settings::DnsState;
 use crate::listeners::Listeners;
 use crate::logs::{self, ConnectionLog, LogStore, DEFAULT_RULE_KEY};
 use crate::stun::StunState;
@@ -73,6 +75,8 @@ pub struct AppState {
     pub account: Arc<RwLock<Account>>,
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
+    pub dns: Arc<DnsState>,
+    pub ddns: Arc<DdnsState>,
     pub stun: Arc<StunState>,
     pub logs: Arc<LogStore>,
     pub admin_bind: std::net::SocketAddr,
@@ -221,6 +225,8 @@ impl AppState {
             account: Arc::new(RwLock::new(account)),
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
+            dns: Arc::new(DnsState::new()),
+            ddns: Arc::new(DdnsState::new()),
             stun: Arc::new(StunState::new()),
             logs: Arc::new(LogStore::new()),
             admin_bind: crate::status::admin_bind_addr(),
