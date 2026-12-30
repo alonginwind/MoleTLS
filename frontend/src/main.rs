@@ -20,9 +20,27 @@ use sidebar::Sidebar;
 use status::StatusPage;
 use tunnels::TunnelsPage;
 
+const PAGE_STORAGE_KEY: &str = "mole_tls_page";
+const PAGES: [&'static str; 6] = ["status", "services", "tunnels", "certs", "settings", "about"];
+
+fn load_page() -> &'static str {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(PAGE_STORAGE_KEY).ok().flatten())
+        .and_then(|v| PAGES.iter().copied().find(|p| *p == v))
+        .unwrap_or("status")
+}
+
+fn save_page(page: &'static str) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(PAGE_STORAGE_KEY, page);
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
-    let page = RwSignal::new("status");
+    let page = RwSignal::new(load_page());
+    Effect::new(move |_| save_page(page.get()));
     let i18n = I18n::new(Locale::Zh);
     provide_context(i18n);
     let auth = Auth::new();
