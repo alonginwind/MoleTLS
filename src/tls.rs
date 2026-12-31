@@ -160,7 +160,7 @@ impl ResolvesServerCert for SniCertResolver {
 }
 
 /// Returns true when `sni` matches a sub-rule with mTLS enabled on `port`.
-fn rule_requires_mtls(state: &AppState, port: u16, sni: &str) -> bool {
+pub(crate) fn rule_requires_mtls(state: &AppState, port: u16, sni: &str) -> bool {
     if sni.is_empty() {
         return false;
     }
