@@ -245,6 +245,7 @@ pub fn t(key: &str) -> &'static str {
         "service_request_failed" => "操作失败",
         "about" => "关于",
         "version" => "当前版本",
+        "build_time" => "编译时间",
         "software_update" => "软件更新",
         "update_hint" => "上传新的 mole-tls 可执行文件（与当前程序同架构的 Linux ELF 文件），校验通过后将替换当前程序并自动重启服务",
         "update_binary_label" => "mole-tls 可执行文件",

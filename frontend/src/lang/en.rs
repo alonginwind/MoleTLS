@@ -245,6 +245,7 @@ pub fn t(key: &str) -> &'static str {
         "service_request_failed" => "Request failed",
         "about" => "About",
         "version" => "Current version",
+        "build_time" => "Build time",
         "software_update" => "Software Update",
         "update_hint" => "Upload a new mole-tls executable (Linux ELF matching the current architecture). Once validated it replaces the running binary and restarts the service automatically",
         "update_binary_label" => "mole-tls executable",

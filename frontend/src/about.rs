@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Deserialize)]
 struct VersionInfo {
     version: String,
+    build_time: String,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +33,7 @@ pub fn AboutPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
 
     let version = RwSignal::new(String::new());
+    let build_time = RwSignal::new(String::new());
     let file_name = RwSignal::new(String::new());
     let file_bytes = RwSignal::new(None::<Vec<u8>>);
     let updating = RwSignal::new(false);
@@ -43,6 +45,7 @@ pub fn AboutPage() -> impl IntoView {
             if let Ok(resp) = Request::get("/api/version").send().await {
                 if let Ok(info) = resp.json::<VersionInfo>().await {
                     version.set(info.version);
+                    build_time.set(info.build_time);
                 }
             }
         });
@@ -136,7 +139,17 @@ pub fn AboutPage() -> impl IntoView {
             <h2 class="card-title">{move || i18n.t("about")}</h2>
             <div class="account-current">
                 <span class="setting-label">{move || i18n.t("version")}</span>
-                <span class="account-name">{move || version.get()}</span>
+                <span class="account-name">
+                    {move || {
+                        let version = version.get();
+                        let build_time = build_time.get();
+                        if build_time.is_empty() {
+                            version
+                        } else {
+                            format!("{} ({}: {})", version, i18n.t("build_time"), build_time)
+                        }
+                    }}
+                </span>
             </div>
         </div>
 

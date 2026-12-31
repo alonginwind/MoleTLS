@@ -20,12 +20,18 @@ pub const MAX_UPDATE_SIZE: usize = 64 * 1024 * 1024;
 #[derive(Serialize)]
 pub struct VersionInfo {
     pub version: &'static str,
+    pub build_time: String,
 }
 
-/// Returns the running binary's version.
+/// Returns the running binary's version and build time.
 pub async fn version() -> Json<VersionInfo> {
+    let build_time = match env!("MOLETLS_BUILD_TIME").parse::<u64>() {
+        Ok(secs) => crate::logs::format_time_local(secs.saturating_mul(1000)),
+        Err(_) => String::new(),
+    };
     Json(VersionInfo {
         version: env!("CARGO_PKG_VERSION"),
+        build_time,
     })
 }
 
