@@ -44,6 +44,7 @@ pub fn t(key: &str) -> &'static str {
         "rule_host_label" => "Domain / subdomain",
         "rule_host_placeholder" => "Subdomain or full domain, @ for the suffix itself",
         "rewrite_host_label" => "Rewrite Host to target host (default: pass through client Host)",
+        "rewrite_host_badge" => "Rewrite Host",
         "mtls_rule_label" => "Require mTLS (client certificate)",
         "mtls_badge" => "mTLS",
         "mtls_requires_tls" => "Enable TLS for this web service before enabling mTLS",

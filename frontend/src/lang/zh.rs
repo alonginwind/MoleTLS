@@ -44,6 +44,7 @@ pub fn t(key: &str) -> &'static str {
         "rule_host_label" => "域名/子域名",
         "rule_host_placeholder" => "子域名或完整域名，@ 表示后缀本身",
         "rewrite_host_label" => "重写 Host 为目标地址（默认透传客户端 Host）",
+        "rewrite_host_badge" => "改写 Host",
         "mtls_rule_label" => "启用 mTLS（需客户端证书）",
         "mtls_badge" => "mTLS",
         "mtls_requires_tls" => "启用 mTLS 前需为该网络服务开启 TLS",
