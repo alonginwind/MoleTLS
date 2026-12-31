@@ -815,10 +815,12 @@ pub fn CertsPage() -> impl IntoView {
         <div class="card" style="margin-top: 20px;">
             <h2 class="card-title">{move || i18n.t("mtls_clients_title")}</h2>
             <div class="mtls-hint">
-                <span>{move || i18n.t("mtls_hint")}</span>
                 <a class="btn-secondary mtls-link" href="/api/mtls/ca">
                     {move || i18n.t("mtls_ca_download")}
                 </a>
+            </div>
+            <div class="mtls-hint">
+                <span>{move || i18n.t("mtls_hint")}</span>
             </div>
             <form
                 class="cert-domain-form"
