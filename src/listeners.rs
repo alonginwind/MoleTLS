@@ -18,7 +18,7 @@ use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 
 struct ListenerHandle {
     tls: bool,
@@ -111,6 +111,7 @@ fn port_router(
     port: u16,
     peer: IpAddr,
     sni: String,
+    client_cert: bool,
 ) -> impl hyper::service::Service<
     hyper::Request<hyper::body::Incoming>,
     Response = axum::response::Response,
@@ -125,7 +126,9 @@ fn port_router(
             let sni = sni.clone();
             Box::pin(async move {
                 let req = req.map(Body::new);
-                Ok::<_, Infallible>(proxy::handle_on_port(req, state, port, peer, &sni).await)
+                Ok::<_, Infallible>(
+                    proxy::handle_on_port(req, state, port, peer, &sni, client_cert).await,
+                )
             })
         },
     )
@@ -148,7 +151,7 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
                 let state = state.clone();
                 tokio::spawn(async move {
                     let started = Instant::now();
-                    let router = port_router(state.clone(), port, peer.ip(), String::new());
+                    let router = port_router(state.clone(), port, peer.ip(), String::new(), false);
                     let result = ConnectionBuilder::new(TokioExecutor::new())
                         .serve_connection_with_upgrades(TokioIo::new(stream), router)
                         .await;
@@ -189,17 +192,37 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                 let state = state.clone();
                 tokio::spawn(async move {
                     let started = Instant::now();
-                    let captured_sni = Arc::new(std::sync::Mutex::new(None::<String>));
-                    let acceptor = TlsAcceptor::from(Arc::new(tls::server_config(
-                        state.clone(),
-                        port,
-                        captured_sni.clone(),
-                    )));
-                    let tls_stream = match acceptor.accept(stream).await {
-                        Ok(stream) => stream,
+                    let start =
+                        match LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
+                            .await
+                        {
+                            Ok(start) => start,
+                            Err(e) => {
+                                tracing::debug!("TLS handshake failed from {}: {}", peer, e);
+                                proxy::record_connection_event(
+                                    &state,
+                                    port,
+                                    peer.ip(),
+                                    "TLS",
+                                    "",
+                                    format!("TLS handshake failed: {e}"),
+                                    0,
+                                    started.elapsed().as_millis() as u64,
+                                );
+                                return;
+                            }
+                        };
+                    // Select the server config (and thus whether mTLS is
+                    // required) from the SNI before completing the handshake.
+                    let sni = start
+                        .client_hello()
+                        .server_name()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let config = match tls::server_config(state.clone(), port, &sni) {
+                        Ok(config) => Arc::new(config),
                         Err(e) => {
-                            tracing::debug!("TLS handshake failed from {}: {}", peer, e);
-                            let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
+                            tracing::error!("TLS config error for SNI {}: {}", sni, e);
                             proxy::record_connection_event(
                                 &state,
                                 port,
@@ -213,14 +236,31 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                             return;
                         }
                     };
-                    let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
-                    let router = port_router(state.clone(), port, peer.ip(), sni);
+                    let tls_stream = match start.into_stream(config).await {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            tracing::debug!("TLS handshake failed from {}: {}", peer, e);
+                            proxy::record_connection_event(
+                                &state,
+                                port,
+                                peer.ip(),
+                                "TLS",
+                                &sni,
+                                format!("TLS handshake failed: {e}"),
+                                0,
+                                started.elapsed().as_millis() as u64,
+                            );
+                            return;
+                        }
+                    };
+                    let client_cert = tls_stream.get_ref().1.peer_certificates().is_some();
+                    let router =
+                        port_router(state.clone(), port, peer.ip(), sni.clone(), client_cert);
                     let result = ConnectionBuilder::new(TokioExecutor::new())
                         .serve_connection_with_upgrades(TokioIo::new(tls_stream), router)
                         .await;
                     if let Err(e) = result {
                         tracing::debug!("HTTPS connection error from {}: {}", peer, e);
-                        let sni = captured_sni.lock().unwrap().clone().unwrap_or_default();
                         proxy::record_connection_event(
                             &state,
                             port,

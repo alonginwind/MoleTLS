@@ -28,6 +28,7 @@ tokio-rustls = "0.26"
 rustls-pemfile = "2"
 tower = "0.5"
 libc = "0.2"
+time = "0.3"
 
 [profile.release]
 strip = true

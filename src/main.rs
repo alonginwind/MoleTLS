@@ -6,6 +6,8 @@ mod ddns;
 mod dns;
 mod listeners;
 mod logs;
+mod mtls;
+mod pkcs12;
 mod proxy;
 mod services;
 mod status;
@@ -44,7 +46,7 @@ async fn run() {
     let state = match AppState::new() {
         Ok(state) => state,
         Err(e) => {
-            eprintln!("failed to load admin account: {e}; refusing to start");
+            eprintln!("failed to initialize application state: {e}; refusing to start");
             std::process::exit(1);
         }
     };
@@ -137,6 +139,25 @@ async fn run() {
         .route(
             "/api/certs/domains/:domain/logs",
             get(acme::list_domain_logs).delete(acme::clear_domain_logs),
+        )
+        .route("/api/mtls", get(mtls::get_overview))
+        .route("/api/mtls/ca", get(mtls::download_ca))
+        .route("/api/mtls/clients", post(mtls::issue_client))
+        .route(
+            "/api/mtls/clients/:serial/revoke",
+            post(mtls::revoke_client),
+        )
+        .route(
+            "/api/mtls/clients/:serial/cert",
+            get(mtls::download_client_cert),
+        )
+        .route(
+            "/api/mtls/clients/:serial/key",
+            get(mtls::download_client_key),
+        )
+        .route(
+            "/api/mtls/clients/:serial/p12",
+            get(mtls::download_client_p12).post(mtls::download_client_p12_post),
         )
         .layer(from_fn_with_state(state.clone(), auth::require_auth));
 

@@ -191,6 +191,9 @@ fn normalize_group(mut group: ProxyGroup) -> Result<ProxyGroup, &'static str> {
     for raw in input_rules {
         let rule = normalize_rule(raw)?;
         validate_rule_domain(&group, &rule)?;
+        if rule.mtls && !group.tls {
+            return Err("mtls_requires_tls");
+        }
         if !seen_names.insert(rule.name.clone()) {
             return Err("rule_exists");
         }
@@ -396,6 +399,9 @@ pub async fn add_rule(
     if let Err(code) = validate_rule_domain(pos_group, &rule) {
         return validation_error(code);
     }
+    if rule.mtls && !pos_group.tls {
+        return validation_error("mtls_requires_tls");
+    }
     if pos_group.rules.iter().any(|r| r.name == rule.name) {
         return api_error(StatusCode::CONFLICT, "rule_exists");
     }
@@ -444,6 +450,9 @@ pub async fn update_rule(
     };
     if let Err(code) = validate_rule_domain(pos_group, &rule) {
         return validation_error(code);
+    }
+    if rule.mtls && !pos_group.tls {
+        return validation_error("mtls_requires_tls");
     }
     if pos_group
         .rules

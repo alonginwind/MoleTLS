@@ -42,6 +42,9 @@ pub struct ProxyRule {
     // check Host/Origin consistency see the public domain. Enable this to
     // rewrite it to the target URL's host instead.
     pub rewrite_host: bool,
+    // Require a valid client certificate issued by the built-in mTLS CA
+    // (only meaningful when the web service has TLS enabled).
+    pub mtls: bool,
 }
 
 /// A web service groups sub-rules sharing one listener port, TLS switch and
@@ -76,6 +79,7 @@ pub struct AppState {
     pub account: Arc<RwLock<Account>>,
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
+    pub mtls: Arc<crate::mtls::MtlsState>,
     pub dns: Arc<DnsState>,
     pub ddns: Arc<DdnsState>,
     pub stun: Arc<StunState>,
@@ -170,6 +174,7 @@ fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
             host: domain,
             target_url: entry.target_url,
             rewrite_host: false,
+            mtls: false,
         });
     }
     groups
@@ -220,12 +225,14 @@ pub fn save_proxies(proxies: &[ProxyGroup]) -> std::io::Result<()> {
 impl AppState {
     pub fn new() -> Result<Self, String> {
         let account = Account::load_or_init()?;
+        let mtls = crate::mtls::MtlsState::load_or_init()?;
         Ok(AppState {
             proxies: Arc::new(RwLock::new(load_proxies())),
             listeners: Listeners::default(),
             account: Arc::new(RwLock::new(account)),
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
+            mtls: Arc::new(mtls),
             dns: Arc::new(DnsState::new()),
             ddns: Arc::new(DdnsState::new()),
             stun: Arc::new(StunState::new()),
@@ -258,7 +265,7 @@ pub fn domain_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-fn find_rule<'a>(group: &'a ProxyGroup, host: &str) -> Option<&'a ProxyRule> {
+pub(crate) fn find_rule<'a>(group: &'a ProxyGroup, host: &str) -> Option<&'a ProxyRule> {
     // Exact domains take precedence over wildcard rules in the same group.
     group
         .rules
@@ -417,9 +424,10 @@ pub async fn handle_on_port(
     port: u16,
     peer: IpAddr,
     sni: &str,
+    client_cert: bool,
 ) -> Response<Body> {
     if req.method() == Method::CONNECT {
-        return handle_connect(req, state, port, peer, sni).await;
+        return handle_connect(req, state, port, peer, sni, client_cert).await;
     }
     let req_host = host_header(&req);
     let method = req.method().clone();
@@ -468,6 +476,40 @@ pub async fn handle_on_port(
         );
         return response;
     };
+
+    // Defense in depth: the TLS layer already requires a client certificate
+    // when the SNI matches an mTLS rule, but the request may arrive with a
+    // different Host header, so enforce it for the matched rule here as well.
+    if rule.mtls && !client_cert {
+        tracing::warn!(
+            "{} {} (host: {}) rejected: mTLS client certificate required",
+            method,
+            raw_path,
+            req_host
+        );
+        let started = std::time::Instant::now();
+        let query = req
+            .uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let response = StatusCode::FORBIDDEN.into_response();
+        state.logs.record(
+            &group.name,
+            &rule.name,
+            ConnectionLog {
+                time: logs::format_time_local(logs::now_millis()),
+                client_ip: peer.to_string(),
+                method: method.to_string(),
+                host: req_host,
+                path: format!("{raw_path}{query}"),
+                status: response.status().as_u16(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                note: "mTLS client certificate required".to_string(),
+            },
+        );
+        return response;
+    }
 
     // `tcp://` sub-rules are CONNECT-only tunnels; serving plain HTTP to them
     // would bypass their intended protocol.
@@ -569,6 +611,7 @@ async fn handle_connect(
     port: u16,
     peer: IpAddr,
     sni: &str,
+    client_cert: bool,
 ) -> Response<Body> {
     let authority = req.uri().to_string();
     let groups = state.proxies.read().unwrap().clone();
@@ -605,6 +648,27 @@ async fn handle_connect(
         );
         return response;
     };
+
+    if rule.mtls && !client_cert {
+        tracing::warn!(
+            "CONNECT {} (sni: {}) rejected: mTLS client certificate required",
+            authority,
+            sni
+        );
+        let response = StatusCode::FORBIDDEN.into_response();
+        record_connect_log(
+            &state,
+            &group,
+            &rule.name,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            0,
+            "mTLS client certificate required".to_string(),
+        );
+        return response;
+    }
 
     let Some((target_host, target_port)) = parse_tcp_target(&rule.target_url) else {
         tracing::warn!(
@@ -772,6 +836,7 @@ mod tests {
             host: host.to_string(),
             target_url: "http://127.0.0.1:3000".to_string(),
             rewrite_host: false,
+            mtls: false,
         }
     }
 

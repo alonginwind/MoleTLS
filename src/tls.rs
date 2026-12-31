@@ -1,7 +1,7 @@
 // TLS certificate resolution for per-port HTTPS listeners.
 
 use crate::acme::{cert_dir_name, CERTS_DIR};
-use crate::proxy::{domain_matches, rule_domain, AppState};
+use crate::proxy::{domain_matches, find_rule, rule_domain, AppState};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::CertificateDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -10,10 +10,14 @@ use rustls::ServerConfig;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 static CRYPTO_PROVIDER: LazyLock<Arc<CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+
+pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
+    CRYPTO_PROVIDER.clone()
+}
 
 // Only loaded certificates are cached (missing ones are re-checked so the cache
 // cannot grow without bound from arbitrary SNI values).
@@ -89,7 +93,6 @@ fn cached_or_load(domain: &str) -> Option<Arc<CertifiedKey>> {
 struct SniCertResolver {
     state: AppState,
     port: u16,
-    captured_sni: Arc<Mutex<Option<String>>>,
 }
 
 impl fmt::Debug for SniCertResolver {
@@ -103,9 +106,6 @@ impl fmt::Debug for SniCertResolver {
 impl ResolvesServerCert for SniCertResolver {
     fn resolve(&self, client_hello: ClientHello) -> Option<Arc<CertifiedKey>> {
         let domain = client_hello.server_name()?.to_ascii_lowercase();
-        if let Ok(mut slot) = self.captured_sni.lock() {
-            *slot = Some(domain.clone());
-        }
         let decision = {
             let proxies = self.state.proxies.read().unwrap();
             proxies
@@ -159,18 +159,32 @@ impl ResolvesServerCert for SniCertResolver {
     }
 }
 
-pub fn server_config(
-    state: AppState,
-    port: u16,
-    captured_sni: Arc<Mutex<Option<String>>>,
-) -> ServerConfig {
-    ServerConfig::builder_with_provider(CRYPTO_PROVIDER.clone())
+/// Returns true when `sni` matches a sub-rule with mTLS enabled on `port`.
+fn rule_requires_mtls(state: &AppState, port: u16, sni: &str) -> bool {
+    if sni.is_empty() {
+        return false;
+    }
+    let proxies = state.proxies.read().unwrap();
+    proxies
+        .iter()
+        .find(|g| g.port == port && g.tls)
+        .and_then(|group| find_rule(group, sni))
+        .map(|rule| rule.mtls)
+        .unwrap_or(false)
+}
+
+/// Builds the per-connection server config for `port`; when `sni` matches an
+/// mTLS sub-rule the handshake requires a valid client certificate issued by
+/// the built-in mTLS CA.
+pub fn server_config(state: AppState, port: u16, sni: &str) -> Result<ServerConfig, String> {
+    let builder = ServerConfig::builder_with_provider(CRYPTO_PROVIDER.clone())
         .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs provider supports TLS 1.2 and 1.3")
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(SniCertResolver {
-            state,
-            port,
-            captured_sni,
-        }))
+        .map_err(|e| format!("TLS protocol versions: {e}"))?;
+    let builder = if rule_requires_mtls(&state, port, sni) {
+        let verifier = crate::mtls::client_verifier(&state.mtls)?;
+        builder.with_client_cert_verifier(verifier)
+    } else {
+        builder.with_no_client_auth()
+    };
+    Ok(builder.with_cert_resolver(Arc::new(SniCertResolver { state, port })))
 }

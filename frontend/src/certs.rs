@@ -3,6 +3,7 @@ use crate::i18n::I18n;
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos::wasm_bindgen::{JsCast, JsValue};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,6 +48,31 @@ struct AddDomain {
     domain: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct MtlsOverview {
+    clients: Vec<MtlsClientView>,
+}
+
+#[derive(Clone, Deserialize)]
+struct MtlsClientView {
+    serial: String,
+    name: String,
+    created_at: String,
+    expires_at: String,
+    status: String,
+    revoked: bool,
+}
+
+#[derive(Serialize)]
+struct IssueClient {
+    name: String,
+}
+
+#[derive(Serialize)]
+struct P12Request {
+    password: String,
+}
+
 /// Maps a backend error code to a translation key.
 fn error_key(code: &str) -> &'static str {
     match code {
@@ -80,6 +106,64 @@ fn status_class(status: &str) -> &'static str {
     }
 }
 
+fn mtls_error_key(code: &str) -> &'static str {
+    match code {
+        "mtls_name_invalid" => "mtls_name_invalid",
+        "mtls_client_not_found" => "mtls_client_not_found",
+        "mtls_already_revoked" => "mtls_already_revoked",
+        "save_failed" => "save_failed",
+        _ => "mtls_failed",
+    }
+}
+
+fn mtls_status_key(status: &str) -> &'static str {
+    match status {
+        "valid" => "mtls_status_valid",
+        "revoked" => "mtls_status_revoked",
+        _ => "mtls_status_expired",
+    }
+}
+
+fn mtls_status_class(status: &str) -> &'static str {
+    match status {
+        "valid" => "cert-badge cert-valid",
+        "revoked" => "cert-badge cert-error",
+        _ => "cert-badge cert-expired",
+    }
+}
+
+fn save_p12_file(filename: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    let parts = js_sys::Array::new();
+    parts.push(&js_sys::Uint8Array::from(bytes));
+    let blob = web_sys::Blob::new_with_u8_array_sequence(parts.as_ref())?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+    let document = window
+        .document()
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let anchor = document
+        .create_element("a")?
+        .dyn_into::<web_sys::HtmlAnchorElement>()?;
+    anchor.set_attribute("href", &url)?;
+    anchor.set_attribute("download", filename)?;
+    let body = document.body();
+    if let Some(body) = &body {
+        body.append_child(&anchor)?;
+    }
+    anchor.click();
+    if let Some(body) = body {
+        let _ = body.remove_child(&anchor);
+    }
+    let revoke_url = url;
+    set_timeout(
+        move || {
+            let _ = web_sys::Url::revoke_object_url(&revoke_url);
+        },
+        Duration::from_secs(5),
+    );
+    Ok(())
+}
+
 #[component]
 pub fn CertsPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
@@ -101,6 +185,14 @@ pub fn CertsPage() -> impl IntoView {
     let log_error = RwSignal::new(None::<&'static str>);
     let confirm_delete_domain = RwSignal::new(None::<String>);
 
+    // mTLS client certificates.
+    let mtls = RwSignal::new(None::<MtlsOverview>);
+    let mtls_name = RwSignal::new(String::new());
+    let mtls_msg = RwSignal::new(None::<(&'static str, bool)>);
+    let mtls_busy = RwSignal::new(false);
+    let p12_password = RwSignal::new(String::new());
+    let p12_busy = RwSignal::new(false);
+
     // Load ACME settings and certificate domains on mount.
     Effect::new(move |_| {
         spawn_local(async move {
@@ -108,6 +200,15 @@ pub fn CertsPage() -> impl IntoView {
                 if let Ok(info) = resp.json::<CertsResponse>().await {
                     directory_url.set(info.directory_url.clone());
                     data.set(Some(info));
+                }
+            }
+        });
+    });
+    Effect::new(move |_| {
+        spawn_local(async move {
+            if let Ok(resp) = Request::get("/api/mtls").send().await {
+                if let Ok(info) = resp.json::<MtlsOverview>().await {
+                    mtls.set(Some(info));
                 }
             }
         });
@@ -288,6 +389,119 @@ pub fn CertsPage() -> impl IntoView {
                 }
             });
         }
+    };
+
+    let issue_client = move |_| {
+        let name = mtls_name.get_untracked().trim().to_string();
+        if name.is_empty() {
+            mtls_msg.set(Some(("mtls_name_invalid", false)));
+            return;
+        }
+        mtls_msg.set(None);
+        mtls_busy.set(true);
+        spawn_local(async move {
+            let payload = IssueClient { name };
+            let req = match Request::post("/api/mtls/clients").json(&payload) {
+                Ok(req) => req,
+                Err(_) => {
+                    mtls_busy.set(false);
+                    mtls_msg.set(Some(("mtls_failed", false)));
+                    return;
+                }
+            };
+            match req.send().await {
+                Ok(resp) if resp.ok() => {
+                    if let Ok(info) = resp.json::<MtlsOverview>().await {
+                        mtls.set(Some(info));
+                    }
+                    mtls_name.set(String::new());
+                    mtls_busy.set(false);
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => mtls_error_key(&err.error),
+                        Err(_) => "mtls_failed",
+                    };
+                    mtls_busy.set(false);
+                    mtls_msg.set(Some((key, false)));
+                }
+                Err(_) => {
+                    mtls_busy.set(false);
+                    mtls_msg.set(Some(("mtls_failed", false)));
+                }
+            }
+        });
+    };
+
+    let revoke_client = move |serial: String| {
+        mtls_msg.set(None);
+        spawn_local(async move {
+            match Request::post(&format!("/api/mtls/clients/{}/revoke", serial))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.ok() => {
+                    if let Ok(info) = resp.json::<MtlsOverview>().await {
+                        mtls.set(Some(info));
+                    }
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => mtls_error_key(&err.error),
+                        Err(_) => "mtls_failed",
+                    };
+                    mtls_msg.set(Some((key, false)));
+                }
+                Err(_) => mtls_msg.set(Some(("mtls_failed", false))),
+            }
+        });
+    };
+
+    let download_p12 = move |serial: String| {
+        if p12_busy.get_untracked() {
+            return;
+        }
+        mtls_msg.set(None);
+        let password = p12_password.get_untracked();
+        p12_busy.set(true);
+        spawn_local(async move {
+            let req = match Request::post(&format!("/api/mtls/clients/{}/p12", serial))
+                .json(&P12Request { password })
+            {
+                Ok(req) => req,
+                Err(_) => {
+                    p12_busy.set(false);
+                    mtls_msg.set(Some(("mtls_failed", false)));
+                    return;
+                }
+            };
+            match req.send().await {
+                Ok(resp) if resp.ok() => {
+                    match resp.binary().await {
+                        Ok(bytes) => {
+                            let filename = format!("mtls-client-{}.p12", serial);
+                            if save_p12_file(&filename, &bytes).is_err() {
+                                mtls_msg.set(Some(("mtls_failed", false)));
+                            }
+                        }
+                        Err(_) => mtls_msg.set(Some(("mtls_failed", false))),
+                    }
+                    p12_busy.set(false);
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => mtls_error_key(&err.error),
+                        Err(_) => "mtls_failed",
+                    };
+                    p12_busy.set(false);
+                    mtls_msg.set(Some((key, false)));
+                }
+                Err(_) => {
+                    p12_busy.set(false);
+                    mtls_msg.set(Some(("mtls_failed", false)));
+                }
+            }
+        });
     };
 
     view! {
@@ -577,6 +791,125 @@ pub fn CertsPage() -> impl IntoView {
                                                 </div>
                                             </div>
                                             {error_view}
+                                        </div>
+                                    }
+                                }).collect::<Vec<_>>()}
+                            </div>
+                        }.into_any()
+                    }
+                }
+            }}
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <h2 class="card-title">{move || i18n.t("mtls_clients_title")}</h2>
+            <div class="mtls-hint">
+                <span>{move || i18n.t("mtls_hint")}</span>
+                <a class="btn-secondary mtls-link" href="/api/mtls/ca">
+                    {move || i18n.t("mtls_ca_download")}
+                </a>
+            </div>
+            <form
+                class="cert-domain-form"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    issue_client(());
+                }
+            >
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("mtls_client_name_label")}</label>
+                    <input
+                        class="form-input"
+                        placeholder=move || i18n.t("mtls_client_name_placeholder")
+                        prop:value=move || mtls_name.get()
+                        on:input=move |ev| {
+                            mtls_name.set(event_target_value(&ev));
+                            mtls_msg.set(None);
+                        }
+                    />
+                </div>
+                <button class="btn-primary" type="submit" prop:disabled=move || mtls_busy.get()>
+                    {move || i18n.t("mtls_issue_btn")}
+                </button>
+            </form>
+            <div class="cert-domain-form">
+                <div class="form-group">
+                    <label class="form-label">{move || i18n.t("mtls_p12_password_label")}</label>
+                    <input
+                        class="form-input"
+                        type="password"
+                        placeholder=move || i18n.t("mtls_p12_password_placeholder")
+                        prop:value=move || p12_password.get()
+                        on:input=move |ev| p12_password.set(event_target_value(&ev))
+                    />
+                </div>
+            </div>
+            {move || match mtls_msg.get() {
+                Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
+                Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                None => view! {}.into_any(),
+            }}
+            {move || match mtls.get() {
+                None => view! { <div class="empty-state">{move || i18n.t("loading")}</div> }.into_any(),
+                Some(info) => {
+                    if info.clients.is_empty() {
+                        view! { <div class="empty-state">{move || i18n.t("mtls_no_clients")}</div> }.into_any()
+                    } else {
+                        view! {
+                            <div class="cert-list">
+                                {info.clients.into_iter().map(|c| {
+                                    let serial = c.serial.clone();
+                                    let revoke_serial = serial.clone();
+                                    let revoke_handler = move |_| revoke_client(revoke_serial.clone());
+                                    let cert_url = format!("/api/mtls/clients/{}/cert", serial);
+                                    let key_url = format!("/api/mtls/clients/{}/key", serial);
+                                    let p12_serial = serial.clone();
+                                    let p12_handler = move |_| download_p12(p12_serial.clone());
+                                    let serial_text = serial;
+                                    let name_text = c.name.clone();
+                                    let status_text_key = mtls_status_key(&c.status);
+                                    let badge_class = mtls_status_class(&c.status);
+                                    let revoked = c.revoked;
+                                    let expires = c.expires_at.clone();
+                                    let created = c.created_at.clone();
+                                    view! {
+                                        <div class="cert-item">
+                                            <div class="cert-item-row">
+                                                <span class="cert-domain">{name_text}</span>
+                                                <span class=badge_class>{move || i18n.t(status_text_key)}</span>
+                                                <span class="cert-meta">
+                                                    {move || format!("{}: {}", i18n.t("mtls_serial_label"), serial_text.clone())}
+                                                </span>
+                                                <span class="cert-meta">
+                                                    {move || format!("{}: {}", i18n.t("mtls_expires_at"), expires.clone())}
+                                                </span>
+                                                <span class="cert-meta">
+                                                    {move || format!("{}: {}", i18n.t("mtls_created_at"), created.clone())}
+                                                </span>
+                                                <div class="cert-actions">
+                                                    <a class="btn-secondary cert-link" href=cert_url>
+                                                        {move || i18n.t("mtls_download_cert")}
+                                                    </a>
+                                                    <a class="btn-secondary cert-link" href=key_url>
+                                                        {move || i18n.t("mtls_download_key")}
+                                                    </a>
+                                                    <button
+                                                        class="btn-secondary"
+                                                        type="button"
+                                                        prop:disabled=move || p12_busy.get()
+                                                        on:click=p12_handler
+                                                    >
+                                                        {move || i18n.t("mtls_download_p12")}
+                                                    </button>
+                                                    <button
+                                                        class="btn-delete"
+                                                        prop:disabled=move || revoked
+                                                        on:click=revoke_handler
+                                                    >
+                                                        {move || if revoked { i18n.t("mtls_revoked_btn") } else { i18n.t("mtls_revoke_btn") }}
+                                                    </button>
+                                                </div>
+                                            </div>
                                         </div>
                                     }
                                 }).collect::<Vec<_>>()}

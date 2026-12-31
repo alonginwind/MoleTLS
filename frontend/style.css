@@ -426,6 +426,11 @@ body {
     color: #ff4d4f;
 }
 
+.proxy-badge.mtls {
+    background: #f9f0ff;
+    color: #722ed1;
+}
+
 .tunnel-error {
     color: #ff4d4f;
     font-size: 12px;
@@ -1035,6 +1040,7 @@ body {
 
 .cert-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
@@ -1070,6 +1076,31 @@ body {
 .cert-actions .btn-secondary:disabled {
     opacity: 0.6;
     cursor: default;
+}
+
+.cert-actions .btn-delete:disabled,
+.cert-actions .btn-delete:disabled:hover {
+    background: white;
+    color: #ff4d4f;
+    opacity: 0.5;
+    cursor: default;
+}
+
+.cert-link,
+.mtls-link {
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+}
+
+.mtls-hint {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    color: #666;
+    font-size: 12px;
 }
 
 .ddns-probes-form {
