@@ -35,7 +35,8 @@ const CA_CERT_FILE: &str = "mtls/ca-cert.pem";
 const CA_KEY_FILE: &str = "mtls/ca-key.pem";
 const CLIENTS_FILE: &str = "mtls/clients.json";
 const CA_COMMON_NAME: &str = "MoleTLS mTLS CA";
-const CLIENT_VALID_DAYS: i64 = 365;
+const DEFAULT_CLIENT_VALID_DAYS: i64 = 365;
+const MAX_CLIENT_VALID_DAYS: i64 = 3650;
 const CA_VALID_DAYS: i64 = 3650;
 const DEFAULT_P12_PASSWORD: &str = "moletls";
 
@@ -54,6 +55,7 @@ struct ClientRecord {
 #[derive(Deserialize)]
 pub struct IssueClientRequest {
     pub name: String,
+    pub valid_days: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -236,7 +238,7 @@ impl MtlsState {
         crate::storage::write_atomic(CLIENTS_FILE, data.as_bytes(), true)
     }
 
-    fn sign_client(&self, name: &str) -> Result<ClientRecord, String> {
+    fn sign_client(&self, name: &str, valid_days: i64) -> Result<ClientRecord, String> {
         let serial_bytes =
             random_serial().ok_or_else(|| "failed to generate serial number".to_string())?;
         let key = KeyPair::generate().map_err(|e| format!("failed to generate client key: {e}"))?;
@@ -246,7 +248,7 @@ impl MtlsState {
         params.is_ca = IsCa::NoCa;
         params.serial_number = Some(SerialNumber::from(serial_bytes));
         params.not_before = now - TimeDuration::minutes(5);
-        params.not_after = now + TimeDuration::days(CLIENT_VALID_DAYS);
+        params.not_after = now + TimeDuration::days(valid_days);
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         params.use_authority_key_identifier_extension = true;
@@ -444,7 +446,14 @@ pub async fn issue_client(
     let Some(name) = normalize_client_name(&req.name) else {
         return api_error(StatusCode::BAD_REQUEST, "mtls_name_invalid");
     };
-    let record = match state.mtls.sign_client(&name) {
+    let valid_days = match req.valid_days {
+        None => DEFAULT_CLIENT_VALID_DAYS,
+        Some(days) if days < 1 => {
+            return api_error(StatusCode::BAD_REQUEST, "mtls_valid_days_invalid");
+        }
+        Some(days) => days.min(MAX_CLIENT_VALID_DAYS),
+    };
+    let record = match state.mtls.sign_client(&name, valid_days) {
         Ok(record) => record,
         Err(e) => {
             tracing::error!("mTLS: failed to issue client certificate: {}", e);
@@ -600,7 +609,14 @@ fn p12_response(state: &AppState, serial: &str, password: Option<&str>) -> Respo
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, "mtls_failed");
         }
     };
-    let p12 = match crate::pkcs12::build_p12(&cert_der, &key_der, &client.name, password) {
+    let ca_cert_der = state.mtls.ca_cert_der.as_ref();
+    let p12 = match crate::pkcs12::build_p12(
+        &cert_der,
+        &key_der,
+        Some((ca_cert_der, CA_COMMON_NAME)),
+        &client.name,
+        password,
+    ) {
         Ok(data) => data,
         Err(e) => {
             tracing::error!("mTLS: failed to build PKCS#12 for {}: {}", client.serial, e);

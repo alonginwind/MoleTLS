@@ -30,26 +30,32 @@ const OID_HMAC_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 
 const OID_AES_256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
 const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
 
-/// Builds a PKCS#12 file containing `cert_der` and `key_pkcs8_der`, protected
-/// by `password`. Layout mirrors OpenSSL: the certificate bag is wrapped in an
-/// encrypted SafeContents (PBES2 AES-256-CBC / PBKDF2-HMAC-SHA256), the key is
-/// a PKCS#8 shrouded key bag, and the whole object carries a SHA-256 MAC.
+/// Builds a PKCS#12 file containing `cert_der`, its PKCS#8 private key and
+/// the optional issuer certificate `ca_cert` (DER bytes and friendly name),
+/// protected by `password`. Layout mirrors OpenSSL: the certificate bags are
+/// wrapped in an encrypted SafeContents (PBES2 AES-256-CBC /
+/// PBKDF2-HMAC-SHA256), the key is a PKCS#8 shrouded key bag, and the whole
+/// object carries a SHA-256 MAC.
 pub fn build_p12(
     cert_der: &[u8],
     key_pkcs8_der: &[u8],
+    ca_cert: Option<(&[u8], &str)>,
     friendly_name: &str,
     password: &str,
 ) -> Result<Vec<u8>, String> {
     let local_key_id = digest::digest(&SHA256, cert_der).as_ref().to_vec();
 
-    // Certificate bag in an encrypted SafeContents.
-    let cert_bag = seq(&[oid(OID_X509_CERTIFICATE), explicit(&octet_string(cert_der))]);
-    let cert_safe_bag = seq(&[
-        oid(OID_CERT_BAG),
-        explicit(&cert_bag),
-        bag_attributes(friendly_name, &local_key_id),
-    ]);
-    let cert_safe_contents = seq(&[cert_safe_bag]);
+    // Certificate bags in an encrypted SafeContents. The issuer certificate is
+    // bundled with a friendly name only (no localKeyId) so importers can
+    // resolve the signer name instead of showing it as unknown.
+    let attributes = bag_attributes(friendly_name, &local_key_id);
+    let leaf_bag = cert_bag(cert_der, Some(attributes.as_slice()));
+    let mut cert_bags = vec![leaf_bag];
+    if let Some((ca_der, ca_name)) = ca_cert {
+        let ca_attributes = set(&[friendly_name_attribute(ca_name)]);
+        cert_bags.push(cert_bag(ca_der, Some(ca_attributes.as_slice())));
+    }
+    let cert_safe_contents = seq(&cert_bags);
     let (cert_alg, cert_ciphertext) = encrypt_pbes2(&cert_safe_contents, password)?;
     let cert_eci = seq(&[oid(OID_DATA), cert_alg, tlv(0x80, &cert_ciphertext)]);
     let cert_encrypted_data = seq(&[integer(0), cert_eci]);
@@ -84,8 +90,21 @@ pub fn build_p12(
     Ok(seq(&[integer(3), auth_safe, mac_data]))
 }
 
+fn cert_bag(cert_der: &[u8], attributes: Option<&[u8]>) -> Vec<u8> {
+    let bag_value = seq(&[oid(OID_X509_CERTIFICATE), explicit(&octet_string(cert_der))]);
+    let mut parts = vec![oid(OID_CERT_BAG), explicit(&bag_value)];
+    if let Some(attributes) = attributes {
+        parts.push(attributes.to_vec());
+    }
+    seq(&parts)
+}
+
+fn friendly_name_attribute(name: &str) -> Vec<u8> {
+    seq(&[oid(OID_FRIENDLY_NAME), set(&[bmp_string(name)])])
+}
+
 fn bag_attributes(friendly_name: &str, local_key_id: &[u8]) -> Vec<u8> {
-    let friendly = seq(&[oid(OID_FRIENDLY_NAME), set(&[bmp_string(friendly_name)])]);
+    let friendly = friendly_name_attribute(friendly_name);
     let key_id = seq(&[oid(OID_LOCAL_KEY_ID), set(&[octet_string(local_key_id)])]);
     set(&[friendly, key_id])
 }

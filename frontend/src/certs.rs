@@ -66,6 +66,7 @@ struct MtlsClientView {
 #[derive(Serialize)]
 struct IssueClient {
     name: String,
+    valid_days: i64,
 }
 
 #[derive(Serialize)]
@@ -109,6 +110,7 @@ fn status_class(status: &str) -> &'static str {
 fn mtls_error_key(code: &str) -> &'static str {
     match code {
         "mtls_name_invalid" => "mtls_name_invalid",
+        "mtls_valid_days_invalid" => "mtls_valid_days_invalid",
         "mtls_client_not_found" => "mtls_client_not_found",
         "mtls_already_revoked" => "mtls_already_revoked",
         "save_failed" => "save_failed",
@@ -188,6 +190,7 @@ pub fn CertsPage() -> impl IntoView {
     // mTLS client certificates.
     let mtls = RwSignal::new(None::<MtlsOverview>);
     let mtls_name = RwSignal::new(String::new());
+    let mtls_valid_days = RwSignal::new(String::from("365"));
     let mtls_msg = RwSignal::new(None::<(&'static str, bool)>);
     let mtls_busy = RwSignal::new(false);
     let p12_password = RwSignal::new(String::new());
@@ -397,10 +400,17 @@ pub fn CertsPage() -> impl IntoView {
             mtls_msg.set(Some(("mtls_name_invalid", false)));
             return;
         }
+        let valid_days = match mtls_valid_days.get_untracked().trim().parse::<i64>() {
+            Ok(days) if days >= 1 => days.min(3650),
+            _ => {
+                mtls_msg.set(Some(("mtls_valid_days_invalid", false)));
+                return;
+            }
+        };
         mtls_msg.set(None);
         mtls_busy.set(true);
         spawn_local(async move {
-            let payload = IssueClient { name };
+            let payload = IssueClient { name, valid_days };
             let req = match Request::post("/api/mtls/clients").json(&payload) {
                 Ok(req) => req,
                 Err(_) => {
@@ -415,6 +425,7 @@ pub fn CertsPage() -> impl IntoView {
                         mtls.set(Some(info));
                     }
                     mtls_name.set(String::new());
+                    mtls_valid_days.set(String::from("365"));
                     mtls_busy.set(false);
                 }
                 Ok(resp) => {
@@ -824,6 +835,20 @@ pub fn CertsPage() -> impl IntoView {
                         prop:value=move || mtls_name.get()
                         on:input=move |ev| {
                             mtls_name.set(event_target_value(&ev));
+                            mtls_msg.set(None);
+                        }
+                    />
+                </div>
+                <div class="form-group days">
+                    <label class="form-label">{move || i18n.t("mtls_valid_days_label")}</label>
+                    <input
+                        class="form-input"
+                        type="number"
+                        min="1"
+                        max="3650"
+                        prop:value=move || mtls_valid_days.get()
+                        on:input=move |ev| {
+                            mtls_valid_days.set(event_target_value(&ev));
                             mtls_msg.set(None);
                         }
                     />

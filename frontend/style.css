@@ -976,6 +976,14 @@ body {
     flex: 1;
 }
 
+.cert-domain-form .form-group.days {
+    flex: 0 0 auto;
+}
+
+.cert-domain-form .form-group.days .form-input {
+    width: 110px;
+}
+
 .cert-list {
     display: flex;
     flex-direction: column;
