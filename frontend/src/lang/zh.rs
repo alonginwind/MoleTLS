@@ -185,6 +185,7 @@ pub fn t(key: &str) -> &'static str {
         "mtls_created_at" => "签发时间",
         "mtls_name_invalid" => "客户端名称无效（1-64 个字符，不能包含 / \\ : \"）",
         "mtls_valid_days_invalid" => "有效期需为不小于 1 的整数（最长 3650 天）",
+        "mtls_valid_days_max" => "有效期最长 3650 天，已自动改为 3650",
         "mtls_client_not_found" => "客户端证书不存在",
         "mtls_already_revoked" => "该客户端证书已吊销",
         "mtls_failed" => "操作失败",

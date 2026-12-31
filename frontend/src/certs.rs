@@ -191,6 +191,7 @@ pub fn CertsPage() -> impl IntoView {
     let mtls = RwSignal::new(None::<MtlsOverview>);
     let mtls_name = RwSignal::new(String::new());
     let mtls_valid_days = RwSignal::new(String::from("365"));
+    let mtls_days_notice = RwSignal::new(false);
     let mtls_msg = RwSignal::new(None::<(&'static str, bool)>);
     let mtls_busy = RwSignal::new(false);
     let p12_password = RwSignal::new(String::new());
@@ -850,7 +851,16 @@ pub fn CertsPage() -> impl IntoView {
                         max="3650"
                         prop:value=move || mtls_valid_days.get()
                         on:input=move |ev| {
-                            mtls_valid_days.set(event_target_value(&ev));
+                            let value = event_target_value(&ev);
+                            // Typing past the maximum is corrected to 3650 right away.
+                            let too_large =
+                                matches!(value.trim().parse::<i64>(), Ok(days) if days > 3650);
+                            if too_large {
+                                mtls_valid_days.set(String::from("3650"));
+                                mtls_days_notice.set(true);
+                            } else {
+                                mtls_valid_days.set(value);
+                            }
                             mtls_msg.set(None);
                         }
                     />
@@ -1003,6 +1013,25 @@ pub fn CertsPage() -> impl IntoView {
                                 }.into_any()
                             }
                         }}
+                    </div>
+                </div>
+            }.into_any()
+        }}
+
+        {move || {
+            if !mtls_days_notice.get() {
+                return view! {}.into_any();
+            }
+            view! {
+                <div class="log-modal-overlay" on:click=move |_| mtls_days_notice.set(false)>
+                    <div class="confirm-modal" on:click=|ev| ev.stop_propagation()>
+                        <div class="confirm-title">{move || i18n.t("mtls_valid_days_label")}</div>
+                        <div class="confirm-message">{move || i18n.t("mtls_valid_days_max")}</div>
+                        <div class="confirm-actions">
+                            <button class="btn-secondary" on:click=move |_| mtls_days_notice.set(false)>
+                                {move || i18n.t("close_btn")}
+                            </button>
+                        </div>
                     </div>
                 </div>
             }.into_any()

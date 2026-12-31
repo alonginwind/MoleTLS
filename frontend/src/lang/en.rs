@@ -185,6 +185,7 @@ pub fn t(key: &str) -> &'static str {
         "mtls_created_at" => "Issued",
         "mtls_name_invalid" => "Invalid client name (1-64 characters, cannot contain / \\ : \")",
         "mtls_valid_days_invalid" => "Validity must be an integer of at least 1 (max 3650 days)",
+        "mtls_valid_days_max" => "Validity is limited to 3650 days; it has been set to 3650",
         "mtls_client_not_found" => "Client certificate not found",
         "mtls_already_revoked" => "Client certificate is already revoked",
         "mtls_failed" => "Request failed",
