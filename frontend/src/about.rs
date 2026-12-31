@@ -11,6 +11,7 @@ use std::time::Duration;
 struct VersionInfo {
     version: String,
     build_time: String,
+    restart_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +29,14 @@ fn error_key(code: &str) -> &'static str {
     }
 }
 
+/// Maps a backend restart error code to a translation key.
+fn restart_error_key(code: &str) -> &'static str {
+    match code {
+        "restart_in_progress" => "restart_in_progress",
+        _ => "restart_failed",
+    }
+}
+
 #[component]
 pub fn AboutPage() -> impl IntoView {
     let i18n = use_context::<I18n>().expect("i18n context");
@@ -39,6 +48,11 @@ pub fn AboutPage() -> impl IntoView {
     let updating = RwSignal::new(false);
     // (translation key, is_success)
     let message = RwSignal::new(None::<(&'static str, bool)>);
+    let restarting = RwSignal::new(false);
+    let restart_confirm = RwSignal::new(false);
+    let restart_supported = RwSignal::new(false);
+    // (translation key, is_success)
+    let restart_message = RwSignal::new(None::<(&'static str, bool)>);
 
     Effect::new(move |_| {
         spawn_local(async move {
@@ -46,6 +60,7 @@ pub fn AboutPage() -> impl IntoView {
                 if let Ok(info) = resp.json::<VersionInfo>().await {
                     version.set(info.version);
                     build_time.set(info.build_time);
+                    restart_supported.set(info.restart_supported);
                 }
             }
         });
@@ -134,6 +149,40 @@ pub fn AboutPage() -> impl IntoView {
         });
     };
 
+    let on_restart = move |_| {
+        if restarting.get_untracked() {
+            return;
+        }
+        restart_confirm.set(false);
+        restarting.set(true);
+        restart_message.set(None);
+        spawn_local(async move {
+            match Request::post("/api/restart").send().await {
+                Ok(resp) if resp.ok() => {
+                    restart_message.set(Some(("restart_restarting", true)));
+                    set_timeout(
+                        move || {
+                            let _ = window().location().reload();
+                        },
+                        Duration::from_secs(3),
+                    );
+                }
+                Ok(resp) => {
+                    let key = match resp.json::<ApiError>().await {
+                        Ok(err) => restart_error_key(&err.error),
+                        Err(_) => "restart_failed",
+                    };
+                    restarting.set(false);
+                    restart_message.set(Some((key, false)));
+                }
+                Err(_) => {
+                    restarting.set(false);
+                    restart_message.set(Some(("restart_failed", false)));
+                }
+            }
+        });
+    };
+
     view! {
         <div class="card">
             <h2 class="card-title">{move || i18n.t("about")}</h2>
@@ -198,5 +247,54 @@ pub fn AboutPage() -> impl IntoView {
                 </button>
             </div>
         </div>
+
+        {move || {
+            // Restarting in place is only implemented on Unix; hide the card elsewhere.
+            if !restart_supported.get() {
+                return view! {}.into_any();
+            }
+            view! {
+                <div class="card card-gap">
+                    <h2 class="card-title">{move || i18n.t("restart_service")}</h2>
+                    <div class="setting-label">{move || i18n.t("restart_hint")}</div>
+                    <div class="account-form">
+                        {move || match restart_message.get() {
+                            Some((key, true)) => view! { <div class="form-success">{i18n.t(key)}</div> }.into_any(),
+                            Some((key, false)) => view! { <div class="form-error">{i18n.t(key)}</div> }.into_any(),
+                            None => view! {}.into_any(),
+                        }}
+                        <button
+                            class="btn-primary"
+                            on:click=move |_| restart_confirm.set(true)
+                            prop:disabled=move || restarting.get()
+                        >
+                            {move || if restarting.get() { i18n.t("restarting") } else { i18n.t("restart_btn") }}
+                        </button>
+                    </div>
+                </div>
+            }.into_any()
+        }}
+
+        {move || {
+            if !restart_confirm.get() {
+                return view! {}.into_any();
+            }
+            view! {
+                <div class="log-modal-overlay" on:click=move |_| restart_confirm.set(false)>
+                    <div class="confirm-modal" on:click=|ev| ev.stop_propagation()>
+                        <div class="confirm-title">{move || i18n.t("restart_confirm_title")}</div>
+                        <div class="confirm-message">{move || i18n.t("restart_confirm_message")}</div>
+                        <div class="confirm-actions">
+                            <button class="btn-secondary" on:click=move |_| restart_confirm.set(false)>
+                                {move || i18n.t("cancel_btn")}
+                            </button>
+                            <button class="btn-delete" on:click=on_restart>
+                                {move || i18n.t("restart_confirm_btn")}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }.into_any()
+        }}
     }
 }

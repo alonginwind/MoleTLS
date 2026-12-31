@@ -71,6 +71,7 @@ async fn run() {
             "/api/update",
             post(update::upload_update).layer(DefaultBodyLimit::max(update::MAX_UPDATE_SIZE)),
         )
+        .route("/api/restart", post(update::restart))
         .route(
             "/api/services",
             get(services::list_services).post(services::add_service),

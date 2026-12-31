@@ -260,6 +260,16 @@ pub fn t(key: &str) -> &'static str {
         "update_in_progress" => "An update is already in progress",
         "update_restarting" => "Update applied, restarting the service; the page will reload shortly...",
         "update_failed" => "Update failed",
+        "restart_service" => "Restart Service",
+        "restart_hint" => "Restart the mole-tls process: all connections are dropped and the in-memory login sessions and connection logs are cleared, so you will need to sign in again",
+        "restart_btn" => "Restart now",
+        "restarting" => "Restarting...",
+        "restart_confirm_title" => "Confirm service restart",
+        "restart_confirm_message" => "Restarting drops all connections and clears the in-memory login sessions and connection logs; you will need to sign in again.",
+        "restart_confirm_btn" => "Confirm restart",
+        "restart_in_progress" => "A restart is already in progress",
+        "restart_restarting" => "Service is restarting; the page will reload shortly...",
+        "restart_failed" => "Restart failed",
         _ => "??",
     }
 }

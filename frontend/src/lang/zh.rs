@@ -260,6 +260,16 @@ pub fn t(key: &str) -> &'static str {
         "update_in_progress" => "已有更新正在进行中",
         "update_restarting" => "更新成功，服务正在重启，页面即将刷新...",
         "update_failed" => "更新失败",
+        "restart_service" => "重启服务",
+        "restart_hint" => "重启 mole-tls 进程：所有连接会断开，内存中的登录会话与连接日志会清空，重启后需要重新登录",
+        "restart_btn" => "立即重启",
+        "restarting" => "正在重启...",
+        "restart_confirm_title" => "确认重启服务",
+        "restart_confirm_message" => "重启会断开所有连接，清空内存中的登录会话与连接日志，重启后需要重新登录。",
+        "restart_confirm_btn" => "确认重启",
+        "restart_in_progress" => "已有重启正在进行中",
+        "restart_restarting" => "服务正在重启，页面即将刷新...",
+        "restart_failed" => "重启失败",
         _ => "??",
     }
 }

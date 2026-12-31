@@ -21,9 +21,11 @@ pub const MAX_UPDATE_SIZE: usize = 64 * 1024 * 1024;
 pub struct VersionInfo {
     pub version: &'static str,
     pub build_time: String,
+    /// Whether restarting in place is available on this platform.
+    pub restart_supported: bool,
 }
 
-/// Returns the running binary's version and build time.
+/// Returns the running binary's version, build time and restart support.
 pub async fn version() -> Json<VersionInfo> {
     let build_time = match env!("MOLETLS_BUILD_TIME").parse::<u64>() {
         Ok(secs) => crate::logs::format_time_local(secs.saturating_mul(1000)),
@@ -32,6 +34,7 @@ pub async fn version() -> Json<VersionInfo> {
     Json(VersionInfo {
         version: env!("CARGO_PKG_VERSION"),
         build_time,
+        restart_supported: cfg!(unix),
     })
 }
 
@@ -213,6 +216,33 @@ pub async fn upload_update(State(state): State<AppState>, data: Bytes) -> Respon
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         restart.request(restart_exe);
+    });
+    (
+        StatusCode::OK,
+        Json(UpdateResponse {
+            status: "restarting",
+        }),
+    )
+        .into_response()
+}
+
+/// Restarts the service in place by re-executing the current binary.
+pub async fn restart(State(state): State<AppState>) -> Response<Body> {
+    if state.restart.is_requested() || state.updating.load(Ordering::SeqCst) {
+        return api_error(StatusCode::CONFLICT, "restart_in_progress");
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            tracing::error!("failed to resolve current executable: {e}");
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "restart_failed");
+        }
+    };
+    tracing::info!("restart requested; restarting {}", exe.display());
+    let restart = state.restart.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        restart.request(exe);
     });
     (
         StatusCode::OK,
