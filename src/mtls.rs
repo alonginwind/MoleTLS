@@ -519,7 +519,18 @@ pub async fn revoke_client(
 }
 
 pub async fn download_ca(State(state): State<AppState>) -> Response<Body> {
-    pem_attachment(&state.mtls.ca_cert_pem, "moletls-mtls-ca.pem")
+    // Served as .crt with the CA certificate MIME type so iOS/macOS treat it
+    // as an installable certificate profile (a .pem download is only saved to
+    // Files and never offered for installation).
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-x509-ca-cert")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"moletls-mtls-ca.crt\"",
+        )
+        .body(Body::from(state.mtls.ca_cert_pem.clone()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub async fn download_client_cert(
@@ -532,10 +543,17 @@ pub async fn download_client_cert(
     let Some(client) = find_client(&state, &serial) else {
         return api_error(StatusCode::NOT_FOUND, "mtls_client_not_found");
     };
-    pem_attachment(
-        &client.cert_pem,
-        &format!("mtls-client-{}.crt", client.serial),
-    )
+    // The user certificate MIME type lets iOS/macOS offer the .crt as an
+    // installable certificate profile instead of a plain PEM download.
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-x509-user-cert")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"mtls-client-{}.crt\"", client.serial),
+        )
+        .body(Body::from(client.cert_pem))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub async fn download_client_key(
