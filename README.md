@@ -63,7 +63,7 @@ the console (start the server in a terminal to read it); it is shown only once. 
 account is written to `account.json` in the working directory (bcrypt hash, owner-only
 permissions). Change the password from the Settings page (账户管理) or the account API
 below; `account.json` survives restarts. New passwords must be at least 8 characters.
-The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Strict`
+The browser UI signs in via `POST /api/login` and gets a 12-hour HttpOnly `SameSite=Lax`
 session cookie (marked `Secure` when accessed through a TLS reverse proxy); passwords are no
 longer stored in browser storage. Logging out, changing credentials, or restarting the server
 invalidates sessions. Five consecutive failed login/Basic attempts within 15 minutes from the

@@ -172,7 +172,7 @@ fn hash_token(token: &str) -> String {
 
 fn session_cookie(token: &str, secure: bool) -> String {
     let mut cookie = format!(
-        "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}"
+        "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}"
     );
     if secure {
         cookie.push_str("; Secure");
@@ -181,7 +181,7 @@ fn session_cookie(token: &str, secure: bool) -> String {
 }
 
 fn clear_cookie(secure: bool) -> String {
-    let mut cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    let mut cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     if secure {
         cookie.push_str("; Secure");
     }
