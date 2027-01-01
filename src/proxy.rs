@@ -45,6 +45,10 @@ pub struct ProxyRule {
     // Require a valid client certificate issued by the built-in mTLS CA
     // (only meaningful when the web service has TLS enabled).
     pub mtls: bool,
+    // When enabled, every IP whitelist group participates: matching requests
+    // add the source IP to all groups. Mutually exclusive with `mtls`.
+    #[serde(default)]
+    pub whitelist: bool,
 }
 
 /// A web service groups sub-rules sharing one listener port, TLS switch and
@@ -80,6 +84,7 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     pub acme: Arc<AcmeState>,
     pub mtls: Arc<crate::mtls::MtlsState>,
+    pub ip_whitelist: Arc<crate::whitelist::WhitelistState>,
     pub dns: Arc<DnsState>,
     pub ddns: Arc<DdnsState>,
     pub stun: Arc<StunState>,
@@ -175,6 +180,7 @@ fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
             target_url: entry.target_url,
             rewrite_host: false,
             mtls: false,
+            whitelist: false,
         });
     }
     groups
@@ -226,6 +232,7 @@ impl AppState {
     pub fn new() -> Result<Self, String> {
         let account = Account::load_or_init()?;
         let mtls = crate::mtls::MtlsState::load_or_init()?;
+        let ip_whitelist = crate::whitelist::WhitelistState::load_or_init()?;
         Ok(AppState {
             proxies: Arc::new(RwLock::new(load_proxies())),
             listeners: Listeners::default(),
@@ -233,6 +240,7 @@ impl AppState {
             auth: Arc::new(AuthState::new()),
             acme: Arc::new(AcmeState::new()),
             mtls: Arc::new(mtls),
+            ip_whitelist: Arc::new(ip_whitelist),
             dns: Arc::new(DnsState::new()),
             ddns: Arc::new(DdnsState::new()),
             stun: Arc::new(StunState::new()),
@@ -389,6 +397,23 @@ async fn proxy_to(
     }
 }
 
+/// When IP whitelist is enabled on the rule, only source IPs present in the
+/// permanent or temporary list are allowed; all other sources are rejected.
+fn check_ip_whitelist(
+    state: &AppState,
+    rule: &ProxyRule,
+    peer: IpAddr,
+) -> Result<(), &'static str> {
+    if !rule.whitelist {
+        return Ok(());
+    }
+    if state.ip_whitelist.is_whitelisted(peer) {
+        Ok(())
+    } else {
+        Err("ip_not_whitelisted")
+    }
+}
+
 fn default_response(group: &ProxyGroup, host: &str, port: u16) -> Response<Body> {
     match group.default_action.as_str() {
         "redirect" => {
@@ -506,6 +531,38 @@ pub async fn handle_on_port(
                 status: response.status().as_u16(),
                 duration_ms: started.elapsed().as_millis() as u64,
                 note: "mTLS client certificate required".to_string(),
+            },
+        );
+        return response;
+    }
+
+    if let Err(code) = check_ip_whitelist(&state, &rule, peer) {
+        tracing::warn!(
+            "{} {} (host: {}) rejected: IP whitelist error: {}",
+            method,
+            raw_path,
+            req_host,
+            code
+        );
+        let started = std::time::Instant::now();
+        let query = req
+            .uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let response = StatusCode::FORBIDDEN.into_response();
+        state.logs.record(
+            &group.name,
+            &rule.name,
+            ConnectionLog {
+                time: logs::format_time_local(logs::now_millis()),
+                client_ip: peer.to_string(),
+                method: method.to_string(),
+                host: req_host,
+                path: format!("{raw_path}{query}"),
+                status: response.status().as_u16(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                note: format!("ip whitelist error: {code}"),
             },
         );
         return response;
@@ -666,6 +723,28 @@ async fn handle_connect(
             response.status().as_u16(),
             0,
             "mTLS client certificate required".to_string(),
+        );
+        return response;
+    }
+
+    if let Err(code) = check_ip_whitelist(&state, &rule, peer) {
+        tracing::warn!(
+            "CONNECT {} (sni: {}) rejected: IP whitelist error: {}",
+            authority,
+            sni,
+            code
+        );
+        let response = StatusCode::FORBIDDEN.into_response();
+        record_connect_log(
+            &state,
+            &group,
+            &rule.name,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            0,
+            format!("ip whitelist error: {code}"),
         );
         return response;
     }
@@ -837,6 +916,7 @@ mod tests {
             target_url: "http://127.0.0.1:3000".to_string(),
             rewrite_host: false,
             mtls: false,
+            whitelist: false,
         }
     }
 

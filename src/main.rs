@@ -15,6 +15,7 @@ mod storage;
 mod stun;
 mod tls;
 mod update;
+mod whitelist;
 
 use axum::{
     body::Body,
@@ -160,6 +161,29 @@ async fn run() {
             "/api/mtls/clients/:serial/p12",
             get(mtls::download_client_p12).post(mtls::download_client_p12_post),
         )
+        .route("/api/ip-whitelist", get(whitelist::get_overview))
+        .route(
+            "/api/ip-whitelist/permanent/entries",
+            post(whitelist::add_permanent_entry),
+        )
+        .route(
+            "/api/ip-whitelist/permanent/entries/:ip",
+            delete(whitelist::delete_permanent_entry),
+        )
+        .route(
+            "/api/ip-whitelist/temporary",
+            post(whitelist::update_temporary),
+        )
+        .route(
+            "/api/ip-whitelist/temporary/entries",
+            post(whitelist::add_temporary_entry),
+        )
+        .route(
+            "/api/ip-whitelist/temporary/entries/:ip",
+            delete(whitelist::delete_temporary_entry),
+        )
+        .route("/api/ip-whitelist/token", post(whitelist::update_token))
+        .route("/api/addip/:token", get(whitelist::addip_by_token))
         .layer(from_fn_with_state(state.clone(), auth::require_auth));
 
     let app = Router::new()

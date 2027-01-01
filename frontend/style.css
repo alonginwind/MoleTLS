@@ -431,6 +431,11 @@ body {
     color: #722ed1;
 }
 
+.proxy-badge.whitelist {
+    background: #e6fffb;
+    color: #08979c;
+}
+
 .tunnel-error {
     color: #ff4d4f;
     font-size: 12px;
@@ -1109,6 +1114,17 @@ body {
     margin-bottom: 12px;
     color: #666;
     font-size: 12px;
+}
+
+.whitelist-add-form {
+    margin-bottom: 0;
+    padding: 10px 0;
+    border-top: 1px dashed #e0e0e0;
+}
+
+.whitelist-entries {
+    gap: 4px;
+    padding-left: 12px;
 }
 
 .ddns-probes-form {

@@ -32,6 +32,7 @@ fn validation_error(code: &'static str) -> Response<Body> {
         "service_exists" | "port_conflict" | "domain_exists" | "rule_exists" => {
             StatusCode::CONFLICT
         }
+        "service_not_found" | "rule_not_found" => StatusCode::NOT_FOUND,
         _ => StatusCode::BAD_REQUEST,
     };
     api_error(status, code)
@@ -142,6 +143,9 @@ fn normalize_rule(mut rule: ProxyRule) -> Result<ProxyRule, &'static str> {
     rule.target_url = rule.target_url.trim().to_string();
     if !valid_target_url(&rule.target_url) {
         return Err("invalid_target_url");
+    }
+    if rule.mtls && rule.whitelist {
+        return Err("whitelist_mtls_conflict");
     }
     Ok(rule)
 }

@@ -13,6 +13,7 @@ struct ProxyRule {
     target_url: String,
     rewrite_host: bool,
     mtls: bool,
+    whitelist: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +75,7 @@ fn error_key(code: &str) -> &'static str {
         "invalid_target_url" => "invalid_target_url",
         "invalid_default_action" => "invalid_default_action",
         "mtls_requires_tls" => "mtls_requires_tls",
+        "whitelist_mtls_conflict" => "whitelist_mtls_conflict",
         "port_bind_failed" => "port_bind_failed",
         "save_failed" => "save_failed",
         "service_not_found" => "service_not_found",
@@ -148,6 +150,7 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_target = RwSignal::new(String::new());
     let rule_rewrite_host = RwSignal::new(false);
     let rule_mtls = RwSignal::new(false);
+    let rule_whitelist = RwSignal::new(false);
     let rule_error = RwSignal::new(None::<&'static str>);
 
     // Inline edit-rule form for one rule at a time: (service name, original rule name).
@@ -157,6 +160,7 @@ pub fn ServicesPage() -> impl IntoView {
     let rule_edit_target = RwSignal::new(String::new());
     let rule_edit_rewrite_host = RwSignal::new(false);
     let rule_edit_mtls = RwSignal::new(false);
+    let rule_edit_whitelist = RwSignal::new(false);
     let rule_edit_error = RwSignal::new(None::<&'static str>);
     let rule_move_error = RwSignal::new(None::<(String, &'static str)>);
     let confirm_delete_service = RwSignal::new(None::<String>);
@@ -326,6 +330,7 @@ pub fn ServicesPage() -> impl IntoView {
         rule_target.set(String::new());
         rule_rewrite_host.set(false);
         rule_mtls.set(false);
+        rule_whitelist.set(false);
         rule_error.set(None);
     };
 
@@ -340,6 +345,7 @@ pub fn ServicesPage() -> impl IntoView {
             target_url: rule_target.get().trim().to_string(),
             rewrite_host: rule_rewrite_host.get(),
             mtls: rule_mtls.get(),
+            whitelist: rule_whitelist.get(),
         };
         if rule.name.is_empty() {
             rule_error.set(Some("rule_name_invalid"));
@@ -362,6 +368,7 @@ pub fn ServicesPage() -> impl IntoView {
                     rule_target.set(String::new());
                     rule_rewrite_host.set(false);
                     rule_mtls.set(false);
+                    rule_whitelist.set(false);
                     reload(services);
                 }
                 Ok(resp) => {
@@ -383,6 +390,7 @@ pub fn ServicesPage() -> impl IntoView {
         rule_edit_target.set(rule.target_url);
         rule_edit_rewrite_host.set(rule.rewrite_host);
         rule_edit_mtls.set(rule.mtls);
+        rule_edit_whitelist.set(rule.whitelist);
         rule_edit_error.set(None);
     };
 
@@ -397,6 +405,7 @@ pub fn ServicesPage() -> impl IntoView {
             target_url: rule_edit_target.get().trim().to_string(),
             rewrite_host: rule_edit_rewrite_host.get(),
             mtls: rule_edit_mtls.get(),
+            whitelist: rule_edit_whitelist.get(),
         };
         if rule.name.is_empty() {
             rule_edit_error.set(Some("rule_name_invalid"));
@@ -944,6 +953,11 @@ pub fn ServicesPage() -> impl IntoView {
                                                                             } else {
                                                                                 view! {}.into_any()
                                                                             }}
+                                                                            {if r.whitelist {
+                                                                                view! { <span class="proxy-badge whitelist">{move || i18n.t("whitelist_badge")}</span> }.into_any()
+                                                                            } else {
+                                                                                view! {}.into_any()
+                                                                            }}
                                                                             <div class="log-btn-wrap" on:mouseenter=preview_enter_handler on:mouseleave=preview_leave_handler>
                                                                                 <button class="btn-secondary" on:click=toggle_log_handler>
                                                                                     {move || i18n.t("logs_btn")}
@@ -1068,9 +1082,31 @@ pub fn ServicesPage() -> impl IntoView {
                                                                                             <input
                                                                                                 type="checkbox"
                                                                                                 prop:checked=move || rule_edit_mtls.get()
-                                                                                                on:change=move |ev| rule_edit_mtls.set(event_target_checked(&ev))
+                                                                                                on:change=move |ev| {
+                                                                                                    let checked = event_target_checked(&ev);
+                                                                                                    rule_edit_mtls.set(checked);
+                                                                                                    if checked {
+                                                                                                        rule_edit_whitelist.set(false);
+                                                                                                    }
+                                                                                                }
                                                                                             />
                                                                                             <span>{move || i18n.t("mtls_rule_label")}</span>
+                                                                                        </label>
+                                                                                    </div>
+                                                                                    <div class="form-group whitelist">
+                                                                                        <label class="form-checkbox">
+                                                                                            <input
+                                                                                                type="checkbox"
+                                                                                                prop:checked=move || rule_edit_whitelist.get()
+                                                                                                on:change=move |ev| {
+                                                                                                    let checked = event_target_checked(&ev);
+                                                                                                    rule_edit_whitelist.set(checked);
+                                                                                                    if checked {
+                                                                                                        rule_edit_mtls.set(false);
+                                                                                                    }
+                                                                                                }
+                                                                                            />
+                                                                                            <span>{move || i18n.t("whitelist_rule_label")}</span>
                                                                                         </label>
                                                                                     </div>
                                                                                     <button class="btn-primary" on:click=save_edit_rule>
@@ -1148,9 +1184,31 @@ pub fn ServicesPage() -> impl IntoView {
                                                                     <input
                                                                         type="checkbox"
                                                                         prop:checked=move || rule_mtls.get()
-                                                                        on:change=move |ev| rule_mtls.set(event_target_checked(&ev))
+                                                                        on:change=move |ev| {
+                                                                            let checked = event_target_checked(&ev);
+                                                                            rule_mtls.set(checked);
+                                                                            if checked {
+                                                                                rule_whitelist.set(false);
+                                                                            }
+                                                                        }
                                                                     />
                                                                     <span>{move || i18n.t("mtls_rule_label")}</span>
+                                                                </label>
+                                                            </div>
+                                                            <div class="form-group whitelist">
+                                                                <label class="form-checkbox">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        prop:checked=move || rule_whitelist.get()
+                                                                        on:change=move |ev| {
+                                                                            let checked = event_target_checked(&ev);
+                                                                            rule_whitelist.set(checked);
+                                                                            if checked {
+                                                                                rule_mtls.set(false);
+                                                                            }
+                                                                        }
+                                                                    />
+                                                                    <span>{move || i18n.t("whitelist_rule_label")}</span>
                                                                 </label>
                                                             </div>
                                                             <button class="btn-primary" on:click=add_rule>

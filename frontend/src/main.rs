@@ -11,6 +11,7 @@ mod settings;
 mod sidebar;
 mod status;
 mod tunnels;
+mod whitelist;
 
 use about::AboutPage;
 use auth::{Auth, LoginPage};
@@ -24,10 +25,19 @@ use settings::SettingsPage;
 use sidebar::Sidebar;
 use status::StatusPage;
 use tunnels::TunnelsPage;
+use whitelist::WhitelistPage;
 
 const PAGE_STORAGE_KEY: &str = "mole_tls_page";
-const PAGES: [&'static str; 8] = [
-    "status", "services", "tunnels", "certs", "ddns", "dns", "settings", "about",
+const PAGES: [&'static str; 9] = [
+    "status",
+    "services",
+    "tunnels",
+    "certs",
+    "whitelist",
+    "ddns",
+    "dns",
+    "settings",
+    "about",
 ];
 
 fn load_page() -> &'static str {
@@ -74,6 +84,7 @@ fn App() -> impl IntoView {
                             "services" => view! { <ServicesPage /> }.into_any(),
                             "tunnels" => view! { <TunnelsPage /> }.into_any(),
                             "certs" => view! { <CertsPage /> }.into_any(),
+                            "whitelist" => view! { <WhitelistPage /> }.into_any(),
                             "ddns" => view! { <DdnsPage /> }.into_any(),
                             "dns" => view! { <DnsPage /> }.into_any(),
                             "settings" => view! { <SettingsPage /> }.into_any(),
