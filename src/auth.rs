@@ -211,7 +211,7 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 /// trusted from a loopback peer (the bundled reverse-proxy listener, which
 /// overwrites X-Forwarded-For with its socket peer); direct and LAN clients
 /// are keyed by their socket address so they cannot spoof their identity.
-fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+pub(crate) fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
     let peer_ip = canonical_ip(peer.ip());
     if !peer_ip.is_loopback() {
         return peer_ip;

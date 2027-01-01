@@ -7,7 +7,7 @@ use crate::proxy::AppState;
 use axum::{
     body::Body,
     extract::{ConnectInfo, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -484,13 +484,18 @@ pub async fn addip_by_token(
     State(state): State<AppState>,
     Path(token): Path<String>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response<Body> {
+    // Behind the local reverse proxy the TCP peer is loopback; reuse the same
+    // trusted client-IP resolution as auth (X-Forwarded-For is only honored for
+    // loopback peers, since proxy_to overwrites any client-supplied value).
+    let source_ip = crate::auth::client_ip(&headers, peer);
     let configured = state.ip_whitelist.token();
     if configured.is_empty() || token != configured {
-        tracing::warn!("ip whitelist: token link rejected from {}", peer.ip());
+        tracing::warn!("ip whitelist: token link rejected from {}", source_ip);
         return api_error(StatusCode::FORBIDDEN, "whitelist_token_invalid");
     }
-    let Some(ip) = normalize_ip(&peer.ip().to_string()) else {
+    let Some(ip) = normalize_ip(&source_ip.to_string()) else {
         return api_error(StatusCode::BAD_REQUEST, "whitelist_ip_invalid");
     };
     let added = match state.ip_whitelist.add_temporary(ip.clone(), now_secs()) {
