@@ -212,6 +212,7 @@ pub fn t(key: &str) -> &'static str {
         "whitelist_token_saved" => "Token 已保存",
         "whitelist_token_invalid" => "Token 只能包含字母、数字、点、短横线和下划线（最长 64 个字符）",
         "whitelist_max_entries_invalid" => "条目上限需为 1-100000 的整数",
+        "whitelist_max_entries_max" => "条目上限最大 100000，已自动改为 100000",
         "whitelist_ip_invalid" => "IP 地址格式无效",
         "whitelist_entry_not_found" => "该 IP 记录不存在",
         "whitelist_failed" => "操作失败",

@@ -212,6 +212,7 @@ pub fn t(key: &str) -> &'static str {
         "whitelist_token_saved" => "Token saved",
         "whitelist_token_invalid" => "Token may only contain letters, digits, dots, hyphens and underscores (max 64 characters)",
         "whitelist_max_entries_invalid" => "Max entries must be an integer between 1 and 100000",
+        "whitelist_max_entries_max" => "Max entries is limited to 100000; it has been set to 100000",
         "whitelist_ip_invalid" => "Invalid IP address",
         "whitelist_entry_not_found" => "IP entry not found",
         "whitelist_failed" => "Request failed",

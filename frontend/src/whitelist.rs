@@ -123,6 +123,7 @@ pub fn WhitelistPage() -> impl IntoView {
     let permanent_ip = RwSignal::new(String::new());
     let temporary_ip = RwSignal::new(String::new());
     let temporary_max = RwSignal::new(String::from("100"));
+    let max_entries_notice = RwSignal::new(false);
     let token_input = RwSignal::new(String::new());
     let permanent_msg = RwSignal::new(None::<(&'static str, bool)>);
     let temporary_msg = RwSignal::new(None::<(&'static str, bool)>);
@@ -341,7 +342,16 @@ pub fn WhitelistPage() -> impl IntoView {
                             max="100000"
                             prop:value=move || temporary_max.get()
                             on:input=move |ev| {
-                                temporary_max.set(event_target_value(&ev));
+                                let value = event_target_value(&ev);
+                                // Typing past the maximum is corrected to 100000 right away.
+                                let too_large =
+                                    matches!(value.trim().parse::<u128>(), Ok(n) if n > 100_000);
+                                if too_large {
+                                    temporary_max.set(String::from("100000"));
+                                    max_entries_notice.set(true);
+                                } else {
+                                    temporary_max.set(value);
+                                }
                                 temporary_msg.set(None);
                             }
                         />
@@ -401,6 +411,25 @@ pub fn WhitelistPage() -> impl IntoView {
                     }
                 }}
             </div>
+
+            {move || {
+                if !max_entries_notice.get() {
+                    return view! {}.into_any();
+                }
+                view! {
+                    <div class="log-modal-overlay" on:click=move |_| max_entries_notice.set(false)>
+                        <div class="confirm-modal" on:click=|ev| ev.stop_propagation()>
+                            <div class="confirm-title">{move || i18n.t("whitelist_max_entries_label")}</div>
+                            <div class="confirm-message">{move || i18n.t("whitelist_max_entries_max")}</div>
+                            <div class="confirm-actions">
+                                <button class="btn-secondary" on:click=move |_| max_entries_notice.set(false)>
+                                    {move || i18n.t("close_btn")}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }.into_any()
+            }}
         </div>
     }
 }

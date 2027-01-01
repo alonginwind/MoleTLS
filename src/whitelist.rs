@@ -29,10 +29,21 @@ pub struct WhitelistEntry {
     pub added_at: i64,
 }
 
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 struct PersistentWhitelist {
     token: String,
     permanent_entries: Vec<WhitelistEntry>,
+    temporary_max_entries: usize,
+}
+
+impl Default for PersistentWhitelist {
+    fn default() -> Self {
+        Self {
+            token: String::new(),
+            permanent_entries: Vec::new(),
+            temporary_max_entries: DEFAULT_MAX_ENTRIES,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -165,6 +176,7 @@ fn load_persistent() -> Result<PersistentWhitelist, String> {
         return Ok(PersistentWhitelist {
             token: String::new(),
             permanent_entries: migrate_array_entries(items),
+            temporary_max_entries: DEFAULT_MAX_ENTRIES,
         });
     }
     if value.is_object() {
@@ -173,6 +185,9 @@ fn load_persistent() -> Result<PersistentWhitelist, String> {
         store.token = store.token.trim().to_string();
         if !valid_token(&store.token) {
             store.token = String::new();
+        }
+        if store.temporary_max_entries == 0 || store.temporary_max_entries > MAX_ENTRIES_LIMIT {
+            store.temporary_max_entries = DEFAULT_MAX_ENTRIES;
         }
         let mut seen = HashSet::new();
         store
@@ -196,13 +211,15 @@ fn to_views(entries: Vec<WhitelistEntry>) -> Vec<WhitelistEntryView> {
 }
 
 impl WhitelistState {
-    /// Loads permanent entries/token from disk; temporary list starts empty.
+    /// Loads permanent entries/token and the temporary entry cap from disk;
+    /// temporary entries themselves start empty.
     pub fn load_or_init() -> Result<Self, String> {
         let persistent = load_persistent()?;
+        let max_entries = persistent.temporary_max_entries;
         Ok(Self {
             persistent: RwLock::new(persistent),
             temporary: RwLock::new(TemporaryWhitelist {
-                max_entries: DEFAULT_MAX_ENTRIES,
+                max_entries,
                 entries: Vec::new(),
             }),
         })
@@ -336,13 +353,22 @@ impl WhitelistState {
         Ok(())
     }
 
-    fn set_temporary_max_entries(&self, limit: usize) {
+    fn set_temporary_max_entries(&self, limit: usize) -> Result<(), &'static str> {
+        let mut persistent = self.persistent.write().unwrap();
+        let mut candidate = persistent.clone();
+        candidate.temporary_max_entries = limit;
+        if let Err(e) = save_persistent(&candidate) {
+            tracing::error!("failed to persist {WHITELIST_FILE}: {}", e);
+            return Err("save_failed");
+        }
         let mut temporary = self.temporary.write().unwrap();
+        *persistent = candidate;
         temporary.max_entries = limit;
         let excess = temporary.entries.len().saturating_sub(limit);
         if excess > 0 {
             temporary.entries.drain(0..excess);
         }
+        Ok(())
     }
 }
 
@@ -422,9 +448,12 @@ pub async fn update_temporary(
     if req.max_entries == 0 || req.max_entries > MAX_ENTRIES_LIMIT {
         return api_error(StatusCode::BAD_REQUEST, "whitelist_max_entries_invalid");
     }
-    state
+    if let Err(code) = state
         .ip_whitelist
-        .set_temporary_max_entries(req.max_entries);
+        .set_temporary_max_entries(req.max_entries)
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, code);
+    }
     tracing::info!(
         "ip whitelist: temporary max entries set to {}",
         req.max_entries
