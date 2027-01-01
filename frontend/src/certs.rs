@@ -196,6 +196,7 @@ pub fn CertsPage() -> impl IntoView {
     let mtls_busy = RwSignal::new(false);
     let p12_password = RwSignal::new(String::new());
     let p12_busy = RwSignal::new(false);
+    let confirm_revoke = RwSignal::new(None::<(String, String)>);
 
     // Load ACME settings and certificate domains on mount.
     Effect::new(move |_| {
@@ -896,8 +897,14 @@ pub fn CertsPage() -> impl IntoView {
                             <div class="cert-list">
                                 {info.clients.into_iter().map(|c| {
                                     let serial = c.serial.clone();
+                                    let revoke_name = c.name.clone();
                                     let revoke_serial = serial.clone();
-                                    let revoke_handler = move |_| revoke_client(revoke_serial.clone());
+                                    let revoke_handler = move |_| {
+                                        confirm_revoke.set(Some((
+                                            revoke_name.clone(),
+                                            revoke_serial.clone(),
+                                        )))
+                                    };
                                     let cert_url = format!("/api/mtls/clients/{}/cert", serial);
                                     let key_url = format!("/api/mtls/clients/{}/key", serial);
                                     let p12_serial = serial.clone();
@@ -1013,6 +1020,38 @@ pub fn CertsPage() -> impl IntoView {
                                 }.into_any()
                             }
                         }}
+                    </div>
+                </div>
+            }.into_any()
+        }}
+
+        {move || {
+            let Some((name, serial)) = confirm_revoke.get() else {
+                return view! {}.into_any();
+            };
+            let target = format!("{} · {}", name, serial);
+            let confirm_serial = serial.clone();
+            view! {
+                <div class="log-modal-overlay" on:click=move |_| confirm_revoke.set(None)>
+                    <div class="confirm-modal" on:click=|ev| ev.stop_propagation()>
+                        <div class="confirm-title">{move || i18n.t("mtls_revoke_confirm_title")}</div>
+                        <div class="confirm-message">{move || i18n.t("mtls_revoke_confirm_message")}</div>
+                        <div class="confirm-target">{target}</div>
+                        <div class="confirm-actions">
+                            <button class="btn-secondary" on:click=move |_| confirm_revoke.set(None)>
+                                {move || i18n.t("cancel_btn")}
+                            </button>
+                            <button
+                                class="btn-delete"
+                                on:click=move |_| {
+                                    let serial = confirm_serial.clone();
+                                    confirm_revoke.set(None);
+                                    revoke_client(serial);
+                                }
+                            >
+                                {move || i18n.t("mtls_revoke_confirm_btn")}
+                            </button>
+                        </div>
                     </div>
                 </div>
             }.into_any()

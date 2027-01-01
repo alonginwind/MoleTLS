@@ -47,7 +47,6 @@ pub struct ProxyRule {
     pub mtls: bool,
     // When enabled, every IP whitelist group participates: matching requests
     // add the source IP to all groups. Mutually exclusive with `mtls`.
-    #[serde(default)]
     pub whitelist: bool,
 }
 

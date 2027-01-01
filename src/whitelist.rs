@@ -26,15 +26,12 @@ const MAX_ENTRIES_LIMIT: usize = 100_000;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WhitelistEntry {
     pub ip: String,
-    #[serde(default)]
     pub added_at: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct PersistentWhitelist {
-    #[serde(default)]
     token: String,
-    #[serde(default)]
     permanent_entries: Vec<WhitelistEntry>,
 }
 
