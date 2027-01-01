@@ -208,6 +208,7 @@ pub fn t(key: &str) -> &'static str {
         "whitelist_added_at" => "加入时间",
         "whitelist_token_label" => "加白链接 Token",
         "whitelist_token_placeholder" => "例如: mytoken",
+        "whitelist_token_placeholder_set" => "已设置（不回显），输入新 Token 保存可替换，留空保存将关闭链接",
         "whitelist_token_hint" => "登录管理面后访问 http://<管理地址>:7999/api/addip/<token> 会把访问者来源 IP 加入临时白名单，留空表示关闭该链接",
         "whitelist_token_saved" => "Token 已保存",
         "whitelist_token_invalid" => "Token 只能包含字母、数字、点、短横线和下划线（最长 64 个字符）",

@@ -54,7 +54,7 @@ pub struct WhitelistEntryView {
 
 #[derive(Serialize)]
 pub struct WhitelistOverview {
-    pub token: String,
+    pub token_set: bool,
     pub permanent_entries: Vec<WhitelistEntryView>,
     pub temporary_entries: Vec<WhitelistEntryView>,
     pub temporary_max_entries: usize,
@@ -233,7 +233,7 @@ impl WhitelistState {
         let persistent = self.persistent.read().unwrap().clone();
         let temporary = self.temporary.read().unwrap();
         WhitelistOverview {
-            token: persistent.token,
+            token_set: !persistent.token.is_empty(),
             permanent_entries: to_views(persistent.permanent_entries),
             temporary_entries: to_views(temporary.entries.clone()),
             temporary_max_entries: temporary.max_entries,

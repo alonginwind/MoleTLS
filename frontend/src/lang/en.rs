@@ -208,6 +208,7 @@ pub fn t(key: &str) -> &'static str {
         "whitelist_added_at" => "Added",
         "whitelist_token_label" => "Whitelist link token",
         "whitelist_token_placeholder" => "e.g. mytoken",
+        "whitelist_token_placeholder_set" => "Token is set (not shown); enter a new token to replace it, or leave empty and save to disable the link",
         "whitelist_token_hint" => "After logging in to the admin panel, visiting http://<admin-address>:7999/api/addip/<token> adds the visitor's source IP to the temporary whitelist; leave empty to disable the link",
         "whitelist_token_saved" => "Token saved",
         "whitelist_token_invalid" => "Token may only contain letters, digits, dots, hyphens and underscores (max 64 characters)",

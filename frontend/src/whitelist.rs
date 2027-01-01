@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize)]
 struct WhitelistOverview {
-    token: String,
+    token_set: bool,
     permanent_entries: Vec<WhitelistEntryView>,
     temporary_entries: Vec<WhitelistEntryView>,
     temporary_max_entries: usize,
@@ -134,7 +134,6 @@ pub fn WhitelistPage() -> impl IntoView {
             if let Ok(resp) = Request::get("/api/ip-whitelist").send().await {
                 if let Ok(info) = resp.json::<WhitelistOverview>().await {
                     temporary_max.set(info.temporary_max_entries.to_string());
-                    token_input.set(info.token.clone());
                     overview.set(Some(info));
                 }
             }
@@ -223,7 +222,7 @@ pub fn WhitelistPage() -> impl IntoView {
             match req.send().await {
                 Ok(resp) if resp.ok() => {
                     if let Ok(info) = resp.json::<WhitelistOverview>().await {
-                        token_input.set(info.token.clone());
+                        token_input.set(String::new());
                         overview.set(Some(info));
                     }
                     token_msg.set(Some(("whitelist_token_saved", true)));
@@ -257,7 +256,13 @@ pub fn WhitelistPage() -> impl IntoView {
                         <label class="form-label">{move || i18n.t("whitelist_token_label")}</label>
                         <input
                             class="form-input"
-                            placeholder=move || i18n.t("whitelist_token_placeholder")
+                            placeholder=move || {
+                                if overview.get().map(|o| o.token_set).unwrap_or(false) {
+                                    i18n.t("whitelist_token_placeholder_set")
+                                } else {
+                                    i18n.t("whitelist_token_placeholder")
+                                }
+                            }
                             prop:value=move || token_input.get()
                             on:input=move |ev| {
                                 token_input.set(event_target_value(&ev));
