@@ -382,6 +382,29 @@ fn parse_tcp_target(target_url: &str) -> Option<(String, u16)> {
     Some((url.host_str()?.to_string(), url.port()?))
 }
 
+/// Splits an HTTP target into the origin used for forwarding and an optional
+/// entry `Location` (path, query and fragment). A target whose path is not the
+/// root path (e.g. `http://127.0.0.1:9090/ui/metacubexd/`) is treated as an
+/// entry address: root GET/HEAD requests redirect to its path/query/fragment
+/// while every other request is forwarded to the origin with its original
+/// path. Targets on the root path have no entry redirect.
+pub(crate) fn split_http_target(target_url: &str) -> (String, Option<String>) {
+    let Ok(url) = reqwest::Url::parse(target_url) else {
+        return (target_url.to_string(), None);
+    };
+    if url.scheme() != "http" {
+        return (target_url.to_string(), None);
+    }
+    let origin = url.origin().ascii_serialization();
+    if url.path() == "/" {
+        return (origin, None);
+    }
+    let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let fragment = url.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+    let entry = format!("{}{}{}", url.path(), query, fragment);
+    (origin, Some(entry))
+}
+
 async fn proxy_to(
     mut req: Request,
     target_url: &str,
@@ -689,13 +712,43 @@ pub async fn handle_on_port(
         req_host,
         rule.target_url
     );
+    let (target_base, entry_location) = split_http_target(&rule.target_url);
+    if raw_path == "/" && (method == Method::GET || method == Method::HEAD) {
+        if let Some(location) = entry_location.as_deref() {
+            let response = match HeaderValue::from_str(location) {
+                Ok(loc) => Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, loc)
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response()),
+                Err(_) => StatusCode::BAD_REQUEST.into_response(),
+            };
+            if !suppress_rule_log(&state, &rule, peer) {
+                state.logs.record(
+                    &group.name,
+                    &rule.name,
+                    ConnectionLog {
+                        time: logs::format_time_local(logs::now_millis()),
+                        client_ip: peer.to_string(),
+                        method: method.to_string(),
+                        host: req_host,
+                        path: raw_path,
+                        status: response.status().as_u16(),
+                        duration_ms: 0,
+                        note: String::new(),
+                    },
+                );
+            }
+            return response;
+        }
+    }
     let started = std::time::Instant::now();
     let query = req
         .uri()
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let response = proxy_to(req, &rule.target_url, group.tls, peer, rule.rewrite_host).await;
+    let response = proxy_to(req, &target_base, group.tls, peer, rule.rewrite_host).await;
     // Whitelist add-IP link hits are always logged (even from whitelisted IPs)
     // and carry the IP that was added to the whitelist.
     let is_addip = raw_path.starts_with("/api/addip/");
@@ -1113,6 +1166,50 @@ mod tests {
         assert!(path_matches("/ws/id", "/ws/id/child"));
         assert!(!path_matches("/ws/id", "/ws/id2"));
         assert!(!path_matches("/ws/id", "/ws"));
+    }
+
+    #[test]
+    fn split_http_target_extracts_entry_from_path_and_fragment() {
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/ui/metacubexd/"),
+            (
+                "http://127.0.0.1:9090".to_string(),
+                Some("/ui/metacubexd/".to_string())
+            )
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/ui/metacubexd/#"),
+            (
+                "http://127.0.0.1:9090".to_string(),
+                Some("/ui/metacubexd/#".to_string())
+            )
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/ui/metacubexd/#/"),
+            (
+                "http://127.0.0.1:9090".to_string(),
+                Some("/ui/metacubexd/#/".to_string())
+            )
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/ui/panel?x=1#f"),
+            (
+                "http://127.0.0.1:9090".to_string(),
+                Some("/ui/panel?x=1#f".to_string())
+            )
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/#/"),
+            ("http://127.0.0.1:9090".to_string(), None)
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090"),
+            ("http://127.0.0.1:9090".to_string(), None)
+        );
+        assert_eq!(
+            split_http_target("http://127.0.0.1:9090/"),
+            ("http://127.0.0.1:9090".to_string(), None)
+        );
     }
 
     #[test]

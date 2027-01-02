@@ -18,7 +18,7 @@ pub fn t(key: &str) -> &'static str {
         "target_url_label" => "目标地址",
         "name_placeholder" => "例如: my-service",
         "cert_domain_placeholder" => "例如: kk.test.cn 或 *.test.cn",
-        "target_placeholder" => "例如: http://localhost:8080 或 tcp://127.0.0.1:22",
+        "target_placeholder" => "例如: http://localhost:8080、http://127.0.0.1:9090/ui/metacubexd/ 或 tcp://127.0.0.1:22",
         "port_label" => "监听端口",
         "port_placeholder" => "例如: 443",
         "tls_label" => "启用 TLS (HTTPS)",

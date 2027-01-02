@@ -18,7 +18,7 @@ pub fn t(key: &str) -> &'static str {
         "target_url_label" => "Target URL",
         "name_placeholder" => "e.g. my-service",
         "cert_domain_placeholder" => "e.g. kk.test.cn or *.test.cn",
-        "target_placeholder" => "e.g. http://localhost:8080 or tcp://127.0.0.1:22",
+        "target_placeholder" => "e.g. http://localhost:8080, http://127.0.0.1:9090/ui/metacubexd/ or tcp://127.0.0.1:22",
         "port_label" => "Listen port",
         "port_placeholder" => "e.g. 443",
         "tls_label" => "Enable TLS (HTTPS)",

@@ -275,8 +275,16 @@ common domain suffix:
   service. By default the client's `Host` header is passed through; `rewrite_host` (default
   `false`) rewrites it to the target URL's host instead, for backends that check a fixed
   Host whitelist or expect the internal hostname.
-- `target_url` takes one of two forms:
-  - `http://host[:port][/path]`: normal HTTP reverse proxy sub-rule as described above.
+- `target_url` takes one of these forms:
+  - `http://host[:port]`: normal HTTP reverse proxy sub-rule as described above (append an entry
+    path as below to land visitors on a specific page).
+  - `http://host[:port][/path]` as an entry address (an optional fragment after `#` is kept in the
+    entry redirect): when the path is not the root path, requests to `/` (GET/HEAD) get a 302 to
+    the target's path, query and fragment (for example `/ui/metacubexd/`), while every other
+    request is forwarded to the target's origin (`scheme://host[:port]`) with its original path
+    and query unchanged. This fits dashboards served under a fixed sub-path whose assets and
+    APIs live at the origin root; a target on the root path (with or without a fragment) forwards
+    everything as-is.
   - `tcp://host:port`: raw TCP tunnel sub-rule for HTTP `CONNECT` (e.g. SSH). It only accepts
     `CONNECT` requests, routed by TLS SNI on a TLS service (plain HTTP listeners have no SNI
     and never match); the CONNECT request-target is ignored and the connection is always
