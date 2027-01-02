@@ -37,6 +37,9 @@ pub struct ProxyRule {
     // Subdomain prefix combined with the group's `domain_suffix`, or a full
     // domain when the suffix is empty. `@` / empty mean the suffix itself.
     pub host: String,
+    // Optional request path prefix (e.g. `/ws/id`) matched on segment
+    // boundaries. Empty matches every path under the host.
+    pub path_prefix: String,
     pub target_url: String,
     // By default the client's Host header is passed through so backends that
     // check Host/Origin consistency see the public domain. Enable this to
@@ -176,6 +179,7 @@ fn migrate_legacy(legacy: Vec<LegacyProxyConfig>) -> Vec<ProxyGroup> {
         group.rules.push(ProxyRule {
             name: rule_name,
             host: domain,
+            path_prefix: String::new(),
             target_url: entry.target_url,
             rewrite_host: false,
             mtls: false,
@@ -272,21 +276,89 @@ pub fn domain_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-pub(crate) fn find_rule<'a>(group: &'a ProxyGroup, host: &str) -> Option<&'a ProxyRule> {
-    // Exact domains take precedence over wildcard rules in the same group.
-    group
-        .rules
-        .iter()
-        .find(|r| {
+/// Returns true when request `path` is covered by `prefix` on a segment
+/// boundary: `/ws/id` matches `/ws/id`, `/ws/id/...` but not `/ws/id2`.
+/// An empty prefix matches every path.
+pub(crate) fn path_matches(prefix: &str, path: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .map(|rest| rest.starts_with('/'))
+            .unwrap_or(false)
+}
+
+fn best_path_rule<'a, I: Iterator<Item = &'a ProxyRule>>(
+    rules: I,
+    path: &str,
+) -> Option<&'a ProxyRule> {
+    let mut best: Option<&ProxyRule> = None;
+    for rule in rules {
+        if !path_matches(&rule.path_prefix, path) {
+            continue;
+        }
+        if best.map_or(true, |b| rule.path_prefix.len() > b.path_prefix.len()) {
+            best = Some(rule);
+        }
+    }
+    best
+}
+
+/// Matches a host and request path: exact domains take precedence over
+/// wildcard rules, and within the same tier the longest path prefix wins.
+pub(crate) fn find_rule_for_path<'a>(
+    group: &'a ProxyGroup,
+    host: &str,
+    path: &str,
+) -> Option<&'a ProxyRule> {
+    best_path_rule(
+        group.rules.iter().filter(|r| {
             let domain = rule_domain(group, r);
             !domain.starts_with("*.") && domain_matches(&domain, host)
-        })
-        .or_else(|| {
+        }),
+        path,
+    )
+    .or_else(|| {
+        best_path_rule(
             group
                 .rules
                 .iter()
-                .find(|r| domain_matches(&rule_domain(group, r), host))
-        })
+                .filter(|r| domain_matches(&rule_domain(group, r), host)),
+            path,
+        )
+    })
+}
+
+/// Host-only match used where no request path is available (CONNECT/SNI and
+/// connection-event attribution). Exact domains take precedence over
+/// wildcard rules; a catch-all rule (empty path) is preferred within a tier.
+pub(crate) fn find_rule<'a>(group: &'a ProxyGroup, host: &str) -> Option<&'a ProxyRule> {
+    let pick = |rules: &mut dyn Iterator<Item = &'a ProxyRule>| -> Option<&'a ProxyRule> {
+        let mut first: Option<&ProxyRule> = None;
+        for rule in rules {
+            if rule.path_prefix.is_empty() {
+                return Some(rule);
+            }
+            if first.is_none() {
+                first = Some(rule);
+            }
+        }
+        first
+    };
+    pick(&mut group.rules.iter().filter(|r| {
+        let domain = rule_domain(group, r);
+        !domain.starts_with("*.") && domain_matches(&domain, host)
+    }))
+    .or_else(|| {
+        pick(
+            &mut group
+                .rules
+                .iter()
+                .filter(|r| domain_matches(&rule_domain(group, r), host)),
+        )
+    })
 }
 
 /// Extracts the Host header without its port suffix.
@@ -474,7 +546,7 @@ pub async fn handle_on_port(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    let Some(rule) = find_rule(&group, &req_host).cloned() else {
+    let Some(rule) = find_rule_for_path(&group, &req_host, &raw_path).cloned() else {
         tracing::warn!(
             "no rule matched: {} {} (host: {}, port: {}, default: {})",
             method,
@@ -951,6 +1023,7 @@ mod tests {
         ProxyRule {
             name: name.to_string(),
             host: host.to_string(),
+            path_prefix: String::new(),
             target_url: "http://127.0.0.1:3000".to_string(),
             rewrite_host: false,
             mtls: false,
@@ -1031,5 +1104,38 @@ mod tests {
         let g = group("", vec![rule("site", "site.example.com")]);
         assert!(find_rule(&g, "SITE.example.com").is_some());
         assert!(find_rule(&g, "other.example.com").is_none());
+    }
+
+    #[test]
+    fn path_prefix_matches_on_segment_boundary() {
+        assert!(path_matches("", "/anything"));
+        assert!(path_matches("/ws/id", "/ws/id"));
+        assert!(path_matches("/ws/id", "/ws/id/child"));
+        assert!(!path_matches("/ws/id", "/ws/id2"));
+        assert!(!path_matches("/ws/id", "/ws"));
+    }
+
+    #[test]
+    fn find_rule_for_path_picks_longest_prefix_and_catch_all() {
+        let mut id = rule("id", "log");
+        id.path_prefix = "/ws/id".to_string();
+        let mut relay = rule("relay", "log");
+        relay.path_prefix = "/ws/relay".to_string();
+        let mut all = rule("all", "log");
+        all.path_prefix = "/ws".to_string();
+        let g = group("example.com", vec![all, id, relay]);
+        assert_eq!(
+            find_rule_for_path(&g, "log.example.com", "/ws/id/1").map(|r| r.name.as_str()),
+            Some("id")
+        );
+        assert_eq!(
+            find_rule_for_path(&g, "log.example.com", "/ws/relay").map(|r| r.name.as_str()),
+            Some("relay")
+        );
+        assert_eq!(
+            find_rule_for_path(&g, "log.example.com", "/ws/other").map(|r| r.name.as_str()),
+            Some("all")
+        );
+        assert!(find_rule_for_path(&g, "log.example.com", "/other").is_none());
     }
 }

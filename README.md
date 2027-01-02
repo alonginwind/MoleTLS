@@ -6,7 +6,7 @@
 
 - Dynamic reverse proxy with grouped web services: one listen port, TLS switch, common domain suffix and default action per service, plus sub-rules forwarding to different backends
 - Web services persisted to `proxies.json` and listeners restored on startup (legacy flat entries are auto-migrated)
-- Domain-based virtual hosting (match by Host header; exact domains win over single-label wildcard sub-rules)
+- Domain-based virtual hosting (match by Host header; exact domains win over single-label wildcard sub-rules) with an optional path prefix written in the domain field (e.g. `log/ws/id`, matched on segment boundaries, longest prefix wins, request path forwarded unchanged)
 - CRUD API for web services and sub-rules (`/api/services`, `/api/services/:name/settings`, `/api/services/:name/rules`)
 - Per-rule in-memory connection logs (last 1000 requests with time, client IP, method, host/path, status and duration), including unmatched requests that hit the service's default action and listener-level events (every accepted TCP connection is logged immediately, plus TLS handshake failures and HTTP/HTTPS connection errors), viewable and clearable from the UI
 - Admin login required for every management operation (HttpOnly session cookie; HTTP Basic also accepted for API clients)

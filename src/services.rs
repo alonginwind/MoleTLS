@@ -134,12 +134,45 @@ fn normalize_settings(mut settings: ServiceSettings) -> Result<ServiceSettings, 
     Ok(settings)
 }
 
+fn normalize_path_prefix(raw: &str) -> Result<String, &'static str> {
+    let mut path = raw.trim().to_string();
+    if path.is_empty() || path == "/" {
+        return Ok(String::new());
+    }
+    if !path.starts_with('/')
+        || path.len() > 512
+        || path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+    {
+        return Err("path_invalid");
+    }
+    while path.len() > 1 && path.ends_with('/') {
+        path.pop();
+    }
+    Ok(path)
+}
+
 fn normalize_rule(mut rule: ProxyRule) -> Result<ProxyRule, &'static str> {
     rule.name = rule.name.trim().to_string();
     if !valid_name(&rule.name) {
         return Err("rule_name_invalid");
     }
-    rule.host = rule.host.trim().trim_end_matches('.').to_ascii_lowercase();
+    // The domain field may carry the path prefix directly (e.g. `log/ws/id`
+    // or `log.example.com/ws/id`); split it into host + path_prefix.
+    let raw_host = rule.host.trim().to_string();
+    let (host, host_path) = match raw_host.split_once('/') {
+        Some((h, p)) => (
+            h.trim().trim_end_matches('.').to_ascii_lowercase(),
+            Some(p.to_string()),
+        ),
+        None => (raw_host.trim_end_matches('.').to_ascii_lowercase(), None),
+    };
+    rule.host = host;
+    rule.path_prefix = match host_path {
+        Some(p) => normalize_path_prefix(&format!("/{p}"))?,
+        None => normalize_path_prefix(&rule.path_prefix)?,
+    };
     rule.target_url = rule.target_url.trim().to_string();
     if !valid_target_url(&rule.target_url) {
         return Err("invalid_target_url");
@@ -191,7 +224,7 @@ fn normalize_group(mut group: ProxyGroup) -> Result<ProxyGroup, &'static str> {
     let input_rules = std::mem::take(&mut group.rules);
     let mut rules = Vec::with_capacity(input_rules.len());
     let mut seen_names = HashSet::new();
-    let mut seen_domains = HashSet::new();
+    let mut seen_routes = HashSet::new();
     for raw in input_rules {
         let rule = normalize_rule(raw)?;
         validate_rule_domain(&group, &rule)?;
@@ -201,7 +234,7 @@ fn normalize_group(mut group: ProxyGroup) -> Result<ProxyGroup, &'static str> {
         if !seen_names.insert(rule.name.clone()) {
             return Err("rule_exists");
         }
-        if !seen_domains.insert(rule_domain(&group, &rule)) {
+        if !seen_routes.insert((rule_domain(&group, &rule), rule.path_prefix.clone())) {
             return Err("domain_exists");
         }
         rules.push(rule);
@@ -413,7 +446,7 @@ pub async fn add_rule(
     if pos_group
         .rules
         .iter()
-        .any(|r| rule_domain(pos_group, r) == domain)
+        .any(|r| rule_domain(pos_group, r) == domain && r.path_prefix == rule.path_prefix)
     {
         return api_error(StatusCode::CONFLICT, "domain_exists");
     }
@@ -467,12 +500,9 @@ pub async fn update_rule(
         return api_error(StatusCode::CONFLICT, "rule_exists");
     }
     let domain = rule_domain(pos_group, &rule);
-    if pos_group
-        .rules
-        .iter()
-        .enumerate()
-        .any(|(i, r)| i != rule_pos && rule_domain(pos_group, r) == domain)
-    {
+    if pos_group.rules.iter().enumerate().any(|(i, r)| {
+        i != rule_pos && rule_domain(pos_group, r) == domain && r.path_prefix == rule.path_prefix
+    }) {
         return api_error(StatusCode::CONFLICT, "domain_exists");
     }
     updated[pos].rules[rule_pos] = rule.clone();

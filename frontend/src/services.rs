@@ -10,6 +10,7 @@ use std::sync::Arc;
 struct ProxyRule {
     name: String,
     host: String,
+    path_prefix: String,
     target_url: String,
     rewrite_host: bool,
     mtls: bool,
@@ -87,6 +88,7 @@ fn error_key(code: &str) -> &'static str {
         "rule_exists" => "rule_exists",
         "rule_not_found" => "rule_not_found",
         "domain_invalid" => "domain_invalid",
+        "path_invalid" => "path_invalid",
         "invalid_domain_suffix" => "invalid_domain_suffix",
         "invalid_target_url" => "invalid_target_url",
         "invalid_default_action" => "invalid_default_action",
@@ -358,6 +360,7 @@ pub fn ServicesPage() -> impl IntoView {
         let rule = ProxyRule {
             name: rule_name.get().trim().to_string(),
             host: rule_host.get().trim().to_string(),
+            path_prefix: String::new(),
             target_url: rule_target.get().trim().to_string(),
             rewrite_host: rule_rewrite_host.get(),
             mtls: rule_mtls.get(),
@@ -402,7 +405,7 @@ pub fn ServicesPage() -> impl IntoView {
     let start_edit_rule = move |service_name: String, rule: ProxyRule| {
         rule_editing.set(Some((service_name, rule.name.clone())));
         rule_edit_name.set(rule.name);
-        rule_edit_host.set(rule.host);
+        rule_edit_host.set(format!("{}{}", rule.host, rule.path_prefix));
         rule_edit_target.set(rule.target_url);
         rule_edit_rewrite_host.set(rule.rewrite_host);
         rule_edit_mtls.set(rule.mtls);
@@ -418,6 +421,7 @@ pub fn ServicesPage() -> impl IntoView {
         let rule = ProxyRule {
             name: rule_edit_name.get().trim().to_string(),
             host: rule_edit_host.get().trim().to_string(),
+            path_prefix: String::new(),
             target_url: rule_edit_target.get().trim().to_string(),
             rewrite_host: rule_edit_rewrite_host.get(),
             mtls: rule_edit_mtls.get(),
@@ -947,11 +951,12 @@ pub fn ServicesPage() -> impl IntoView {
                                                                         == Some(&(edit_form_service.clone(), edit_form_rule.clone()))
                                                                 };
                                                                 let domain = rule_domain(&group_suffix, &r.host);
+                                                                let route = format!("{domain}{}", r.path_prefix);
                                                                 view! {
                                                                     <div class="rule-entry">
                                                                         <div class="rule-item">
                                                                             <span class="rule-name">{r.name.clone()}</span>
-                                                                            <span class="proxy-route">{domain}</span>
+                                                                            <span class="proxy-route">{route}</span>
                                                                             <span class="proxy-target">"→ "{r.target_url.clone()}</span>
                                                                             {if r.rewrite_host {
                                                                                 view! { <span class="proxy-badge">{move || i18n.t("rewrite_host_badge")}</span> }.into_any()

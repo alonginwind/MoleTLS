@@ -1,7 +1,7 @@
 // TLS certificate resolution for per-port HTTPS listeners.
 
 use crate::acme::{cert_dir_name, CERTS_DIR};
-use crate::proxy::{domain_matches, find_rule, rule_domain, AppState};
+use crate::proxy::{domain_matches, rule_domain, AppState};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::CertificateDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -168,8 +168,29 @@ fn rule_requires_mtls(state: &AppState, port: u16, sni: &str) -> bool {
     proxies
         .iter()
         .find(|g| g.port == port && g.tls)
-        .and_then(|group| find_rule(group, sni))
-        .map(|rule| rule.mtls)
+        .map(|group| {
+            let mut has_exact = false;
+            let mut exact_mtls = false;
+            let mut wildcard_mtls = false;
+            for rule in &group.rules {
+                let domain = rule_domain(group, rule);
+                if domain.starts_with("*.") {
+                    if domain_matches(&domain, sni) && rule.mtls {
+                        wildcard_mtls = true;
+                    }
+                } else if domain_matches(&domain, sni) {
+                    has_exact = true;
+                    if rule.mtls {
+                        exact_mtls = true;
+                    }
+                }
+            }
+            if has_exact {
+                exact_mtls
+            } else {
+                wildcard_mtls
+            }
+        })
         .unwrap_or(false)
 }
 
