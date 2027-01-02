@@ -53,6 +53,22 @@ struct ConnectionLog {
     note: String,
 }
 
+fn log_path_text(l: &ConnectionLog) -> String {
+    if l.path.is_empty() {
+        if l.host.is_empty() {
+            l.note.clone()
+        } else if l.note.is_empty() {
+            l.host.clone()
+        } else {
+            format!("{} {}", l.host, l.note)
+        }
+    } else if l.note.is_empty() {
+        format!("{} {}", l.host, l.path)
+    } else {
+        format!("{} {} {}", l.host, l.path, l.note)
+    }
+}
+
 #[derive(Deserialize)]
 struct ApiError {
     error: String,
@@ -764,13 +780,7 @@ pub fn ServicesPage() -> impl IntoView {
                                                                             view! {
                                                                                 <div class="log-list log-preview-list">
                                                                                     {entries.into_iter().take(5).map(|l| {
-                                                                                        let path_text = if l.note.is_empty() {
-                                                                                            format!("{} {}", l.host, l.path)
-                                                                                        } else if l.host.is_empty() {
-                                                                                            l.note.clone()
-                                                                                        } else {
-                                                                                            format!("{} {}", l.host, l.note)
-                                                                                        };
+                                                                                        let path_text = log_path_text(&l);
                                                                                         let status_text = if l.status == 0 {
                                                                                             "-".to_string()
                                                                                         } else {
@@ -978,13 +988,7 @@ pub fn ServicesPage() -> impl IntoView {
                                                                                                     view! {
                                                                                                         <div class="log-list log-preview-list">
                                                                                                             {entries.into_iter().take(5).map(|l| {
-                                                                                                                let path_text = if l.note.is_empty() {
-                                                                                                                    format!("{} {}", l.host, l.path)
-                                                                                                                } else if l.host.is_empty() {
-                                                                                                                    l.note.clone()
-                                                                                                                } else {
-                                                                                                                    format!("{} {}", l.host, l.note)
-                                                                                                                };
+                                                                                                                let path_text = log_path_text(&l);
                                                                                                                 let status_text = if l.status == 0 {
                                                                                                                     "-".to_string()
                                                                                                                 } else {
@@ -1283,13 +1287,7 @@ pub fn ServicesPage() -> impl IntoView {
                                     view! {
                                         <div class="log-list log-modal-list">
                                             {entries.into_iter().map(|l| {
-                                                let path_text = if l.note.is_empty() {
-                                                    format!("{} {}", l.host, l.path)
-                                                } else if l.host.is_empty() {
-                                                    l.note.clone()
-                                                } else {
-                                                    format!("{} {}", l.host, l.note)
-                                                };
+                                                let path_text = log_path_text(&l);
                                                 let status_text = if l.status == 0 {
                                                     "-".to_string()
                                                 } else {

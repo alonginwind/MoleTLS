@@ -624,7 +624,15 @@ pub async fn handle_on_port(
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let response = proxy_to(req, &rule.target_url, group.tls, peer, rule.rewrite_host).await;
-    if !suppress_rule_log(&state, &rule, peer) {
+    // Whitelist add-IP link hits are always logged (even from whitelisted IPs)
+    // and carry the IP that was added to the whitelist.
+    let is_addip = raw_path.starts_with("/api/addip/");
+    if is_addip || !suppress_rule_log(&state, &rule, peer) {
+        let note = if is_addip && response.status().is_success() {
+            format!("whitelist added: {peer}")
+        } else {
+            String::new()
+        };
         state.logs.record(
             &group.name,
             &rule.name,
@@ -636,7 +644,7 @@ pub async fn handle_on_port(
                 path: format!("{raw_path}{query}"),
                 status: response.status().as_u16(),
                 duration_ms: started.elapsed().as_millis() as u64,
-                note: String::new(),
+                note,
             },
         );
     }
