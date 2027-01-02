@@ -165,15 +165,6 @@ async fn serve_http(listener: TcpListener, state: AppState, port: u16) {
     }
 }
 
-/// Returns true when the handshake failed because the client presented no certificate.
-fn is_missing_client_cert(err: &io::Error) -> bool {
-    matches!(
-        err.get_ref()
-            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-        Some(rustls::Error::NoCertificatesPresented)
-    )
-}
-
 async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
     loop {
         match listener.accept().await {
@@ -229,22 +220,16 @@ async fn serve_tls(listener: TcpListener, state: AppState, port: u16) {
                         Ok(stream) => stream,
                         Err(e) => {
                             tracing::debug!("TLS handshake failed from {}: {}", peer, e);
-                            // A client that presents no certificate when the matched
-                            // rule requires mTLS is normal browser behaviour; skip it.
-                            let missing_cert_on_mtls = tls::rule_requires_mtls(&state, port, &sni)
-                                && is_missing_client_cert(&e);
-                            if !missing_cert_on_mtls {
-                                proxy::record_connection_event(
-                                    &state,
-                                    port,
-                                    peer.ip(),
-                                    "TLS",
-                                    &sni,
-                                    format!("TLS handshake failed: {e}"),
-                                    0,
-                                    started.elapsed().as_millis() as u64,
-                                );
-                            }
+                            proxy::record_connection_event(
+                                &state,
+                                port,
+                                peer.ip(),
+                                "TLS",
+                                &sni,
+                                format!("TLS handshake failed: {e}"),
+                                0,
+                                started.elapsed().as_millis() as u64,
+                            );
                             return;
                         }
                     };

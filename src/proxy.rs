@@ -413,6 +413,12 @@ fn check_ip_whitelist(
     }
 }
 
+/// Returns true when connection logs for `peer` should be skipped: sub-rules
+/// with mTLS or IP whitelist enabled stay silent for whitelisted source IPs.
+fn suppress_rule_log(state: &AppState, rule: &ProxyRule, peer: IpAddr) -> bool {
+    (rule.mtls || rule.whitelist) && state.ip_whitelist.is_whitelisted(peer)
+}
+
 fn default_response(group: &ProxyGroup, host: &str, port: u16) -> Response<Body> {
     match group.default_action.as_str() {
         "redirect" => {
@@ -518,20 +524,22 @@ pub async fn handle_on_port(
             .map(|q| format!("?{q}"))
             .unwrap_or_default();
         let response = StatusCode::FORBIDDEN.into_response();
-        state.logs.record(
-            &group.name,
-            &rule.name,
-            ConnectionLog {
-                time: logs::format_time_local(logs::now_millis()),
-                client_ip: peer.to_string(),
-                method: method.to_string(),
-                host: req_host,
-                path: format!("{raw_path}{query}"),
-                status: response.status().as_u16(),
-                duration_ms: started.elapsed().as_millis() as u64,
-                note: "mTLS client certificate required".to_string(),
-            },
-        );
+        if !suppress_rule_log(&state, &rule, peer) {
+            state.logs.record(
+                &group.name,
+                &rule.name,
+                ConnectionLog {
+                    time: logs::format_time_local(logs::now_millis()),
+                    client_ip: peer.to_string(),
+                    method: method.to_string(),
+                    host: req_host,
+                    path: format!("{raw_path}{query}"),
+                    status: response.status().as_u16(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    note: "mTLS client certificate required".to_string(),
+                },
+            );
+        }
         return response;
     }
 
@@ -583,20 +591,22 @@ pub async fn handle_on_port(
             .map(|q| format!("?{q}"))
             .unwrap_or_default();
         let response = StatusCode::METHOD_NOT_ALLOWED.into_response();
-        state.logs.record(
-            &group.name,
-            &rule.name,
-            ConnectionLog {
-                time: logs::format_time_local(logs::now_millis()),
-                client_ip: peer.to_string(),
-                method: method.to_string(),
-                host: req_host,
-                path: format!("{raw_path}{query}"),
-                status: response.status().as_u16(),
-                duration_ms: started.elapsed().as_millis() as u64,
-                note: "tcp rule requires CONNECT".to_string(),
-            },
-        );
+        if !suppress_rule_log(&state, &rule, peer) {
+            state.logs.record(
+                &group.name,
+                &rule.name,
+                ConnectionLog {
+                    time: logs::format_time_local(logs::now_millis()),
+                    client_ip: peer.to_string(),
+                    method: method.to_string(),
+                    host: req_host,
+                    path: format!("{raw_path}{query}"),
+                    status: response.status().as_u16(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    note: "tcp rule requires CONNECT".to_string(),
+                },
+            );
+        }
         return response;
     }
 
@@ -614,20 +624,22 @@ pub async fn handle_on_port(
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let response = proxy_to(req, &rule.target_url, group.tls, peer, rule.rewrite_host).await;
-    state.logs.record(
-        &group.name,
-        &rule.name,
-        ConnectionLog {
-            time: logs::format_time_local(logs::now_millis()),
-            client_ip: peer.to_string(),
-            method: method.to_string(),
-            host: req_host,
-            path: format!("{raw_path}{query}"),
-            status: response.status().as_u16(),
-            duration_ms: started.elapsed().as_millis() as u64,
-            note: String::new(),
-        },
-    );
+    if !suppress_rule_log(&state, &rule, peer) {
+        state.logs.record(
+            &group.name,
+            &rule.name,
+            ConnectionLog {
+                time: logs::format_time_local(logs::now_millis()),
+                client_ip: peer.to_string(),
+                method: method.to_string(),
+                host: req_host,
+                path: format!("{raw_path}{query}"),
+                status: response.status().as_u16(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                note: String::new(),
+            },
+        );
+    }
     response
 }
 
@@ -705,6 +717,8 @@ async fn handle_connect(
         return response;
     };
 
+    let quiet = suppress_rule_log(&state, &rule, peer);
+
     if rule.mtls && !client_cert {
         tracing::warn!(
             "CONNECT {} (sni: {}) rejected: mTLS client certificate required",
@@ -712,17 +726,19 @@ async fn handle_connect(
             sni
         );
         let response = StatusCode::FORBIDDEN.into_response();
-        record_connect_log(
-            &state,
-            &group,
-            &rule.name,
-            peer,
-            sni,
-            &authority,
-            response.status().as_u16(),
-            0,
-            "mTLS client certificate required".to_string(),
-        );
+        if !quiet {
+            record_connect_log(
+                &state,
+                &group,
+                &rule.name,
+                peer,
+                sni,
+                &authority,
+                response.status().as_u16(),
+                0,
+                "mTLS client certificate required".to_string(),
+            );
+        }
         return response;
     }
 
@@ -756,17 +772,19 @@ async fn handle_connect(
             sni
         );
         let response = StatusCode::METHOD_NOT_ALLOWED.into_response();
-        record_connect_log(
-            &state,
-            &group,
-            &rule.name,
-            peer,
-            sni,
-            &authority,
-            response.status().as_u16(),
-            0,
-            "CONNECT requires a tcp:// target".to_string(),
-        );
+        if !quiet {
+            record_connect_log(
+                &state,
+                &group,
+                &rule.name,
+                peer,
+                sni,
+                &authority,
+                response.status().as_u16(),
+                0,
+                "CONNECT requires a tcp:// target".to_string(),
+            );
+        }
         return response;
     };
 
@@ -774,17 +792,19 @@ async fn handle_connect(
     if target_port == LISTEN_PORT {
         tracing::warn!("CONNECT target port {} is reserved", target_port);
         let response = StatusCode::FORBIDDEN.into_response();
-        record_connect_log(
-            &state,
-            &group,
-            &rule.name,
-            peer,
-            sni,
-            &authority,
-            response.status().as_u16(),
-            0,
-            "reserved target port".to_string(),
-        );
+        if !quiet {
+            record_connect_log(
+                &state,
+                &group,
+                &rule.name,
+                peer,
+                sni,
+                &authority,
+                response.status().as_u16(),
+                0,
+                "reserved target port".to_string(),
+            );
+        }
         return response;
     }
 
@@ -801,17 +821,19 @@ async fn handle_connect(
                 e
             );
             let response = StatusCode::BAD_GATEWAY.into_response();
-            record_connect_log(
-                &state,
-                &group,
-                &rule.name,
-                peer,
-                sni,
-                &authority,
-                response.status().as_u16(),
-                started.elapsed().as_millis() as u64,
-                format!("connect failed: {e}"),
-            );
+            if !quiet {
+                record_connect_log(
+                    &state,
+                    &group,
+                    &rule.name,
+                    peer,
+                    sni,
+                    &authority,
+                    response.status().as_u16(),
+                    started.elapsed().as_millis() as u64,
+                    format!("connect failed: {e}"),
+                );
+            }
             return response;
         }
     };
@@ -839,17 +861,19 @@ async fn handle_connect(
         .status(StatusCode::OK)
         .body(Body::empty())
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
-    record_connect_log(
-        &state,
-        &group,
-        &rule.name,
-        peer,
-        sni,
-        &authority,
-        response.status().as_u16(),
-        started.elapsed().as_millis() as u64,
-        String::new(),
-    );
+    if !quiet {
+        record_connect_log(
+            &state,
+            &group,
+            &rule.name,
+            peer,
+            sni,
+            &authority,
+            response.status().as_u16(),
+            started.elapsed().as_millis() as u64,
+            String::new(),
+        );
+    }
     response
 }
 
@@ -870,12 +894,19 @@ pub fn record_connection_event(
     let Some(group) = groups.iter().find(|g| g.port == port) else {
         return;
     };
-    let rule_key = if host.is_empty() {
+    let matched_rule = if host.is_empty() {
         None
     } else {
-        find_rule(group, host).map(|r| r.name.clone())
+        find_rule(group, host)
     };
-    let key = rule_key.as_deref().unwrap_or(DEFAULT_RULE_KEY);
+    if let Some(rule) = matched_rule {
+        if suppress_rule_log(state, rule, peer) {
+            return;
+        }
+    }
+    let key = matched_rule
+        .map(|r| r.name.as_str())
+        .unwrap_or(DEFAULT_RULE_KEY);
     state.logs.record(
         &group.name,
         key,
